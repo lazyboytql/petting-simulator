@@ -1,0 +1,7 @@
+Cat GLB models by vinish.dev
+Source: https://vinish.dev/free-3d-models/cats
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+Credit: Cat models by vinish.dev, CC BY 4.0.
+
+Historical reference only. The game now loads locally generated models.
+

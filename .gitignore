@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+.DS_Store
+*.log
+.env*
+!.env.example
+/frames/
+/motion-before/
+/motion-after/
+/videos/
+/.motion.jpg
+*.blend[0-9]*
+/tools/*.blend
