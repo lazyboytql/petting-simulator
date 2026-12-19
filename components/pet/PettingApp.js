@@ -12,7 +12,7 @@ import { BREEDS } from "./breeds";
 import { MoodDashboard, MoodReaction } from "./MoodDisplay";
 import { petAudio } from "@/systems/audio/PetAudio";
 import { load, save } from "@/systems/persistence/store";
-import { buzz, tickNeeds, resumeMood, feed, coolDown, nap, createMood, finishFury, FURY_DURATION_MS, touchMood, VIDEO_URL } from "@/systems/mood";
+import { buzz, tickNeeds, resumeMood, feed, coolDown, nap, createMood, touchMood } from "@/systems/mood";
 import "@/styles/app.css";
 
 function initialBreed() {
@@ -59,6 +59,7 @@ export default function PettingApp() {
   const [carton,setCarton]=useState(null);
   const [boxStage,setBoxStage]=useState("");
   function placeCarton(box){
+    if(moodRef.current.phase==="furious")return;
     setCarton(box);
     setBoxStage("turning");
     setTool("hand");
@@ -77,7 +78,6 @@ export default function PettingApp() {
   const [fat, setFat] = useState(() => Math.max(-1, Math.min(1, Number(load("fat", 0)) || 0)));
   const [mood, setMood] = useState(() => resumeMood(load("mood:"+breed.id,null)));
   const moodRef = useRef(mood);
-  const pendingVideo = useRef(false);
   const [playthrough, setPlaythrough] = useState(0);
   const [relax,setRelax] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -132,6 +132,7 @@ export default function PettingApp() {
 
   useEffect(() => {
     const timer = setInterval(() => {
+      if(moodRef.current.phase==="furious")return;
       const playing=moodRef.current.part==="toy" && idleSince.current===Infinity;
       const current=tickNeeds(moodRef.current,playing);
       if(playing && !current.energy){
@@ -151,15 +152,11 @@ export default function PettingApp() {
     return () => clearInterval(timer);
   }, [publishMood]);
 
-  function openPendingVideo() {
-    if (!pendingVideo.current) return;
-    pendingVideo.current = false;
-    window.open(VIDEO_URL, "_blank", "noopener,noreferrer");
-  }
 
   const reactToTouch = useCallback((part,initial=false) => {
     const current = moodRef.current;
     clearTimeout(purrTimer.current);
+    if(current.phase==="furious")return current.reaction;
     idleSince.current = Infinity;
     if(part==="hunt" && current.energy<25 && current.part!=="toy"){
       publishMood({...current,reaction:"rest",part:null});
@@ -180,11 +177,7 @@ export default function PettingApp() {
     if(next.phase==="furious")record("fury");
     setHistory(old => unlock(old,current,next,breed.id));
     if (vibrate) buzz(navigator,next.reaction);
-    if (next.phase === "furious") {
-      pendingVideo.current = true;
-      // Touch screens may only grant user activation on pointerup.
-      if (navigator.userActivation?.isActive !== false) openPendingVideo();
-    }
+    if (next.phase === "furious") { setTool("hand"); setPlaythrough(value=>value+1); }
 
     if (next.reaction === "liked" || next.reaction === "comfort") {
       setBonds(previous => ({...previous,[breed.id]: Math.min(100,(Number(previous[breed.id])||0)+1)}));
@@ -200,16 +193,10 @@ export default function PettingApp() {
     return next.reaction;
   }, [publishMood, tool, breed, bond, vibrate, record]);
 
-  useEffect(() => {
-    if (mood.phase !== "furious") return;
-    const timer = window.setTimeout(() => {
-      if (moodRef.current.phase !== "furious") return;
-      publishMood(finishFury(moodRef.current));
-    }, FURY_DURATION_MS);
-    return () => window.clearTimeout(timer);
-  }, [mood.phase, publishMood]);
+
 
   function carryFood(event) {
+    if(moodRef.current.phase==="furious")return;
     const {clientX,clientY,detail}=event;
     publishMood({...moodRef.current,sleeping:false,strokes:0,reaction:null});
     setHesitating(false);
@@ -233,7 +220,6 @@ export default function PettingApp() {
 
   function resetMood() {
     if(meal)setTool("hand");
-    pendingVideo.current = false;
     onContactEnd();
     publishMood(createMood());
     clearTimeout(purrTimer.current);
@@ -242,7 +228,7 @@ export default function PettingApp() {
   }
 
   function chooseBreed(item) {
-    if (item.id === breed.id) return;
+    if (item.id === breed.id || moodRef.current.phase==="furious") return;
     resetMood();
     idleSince.current = Date.now();
     publishMood(resumeMood(load("mood:"+item.id,null)));
@@ -290,8 +276,8 @@ export default function PettingApp() {
         </header>
         <MoodDashboard mood={mood} onReset={resetMood} />
         <section className="pet-stage" aria-label="Khung vuốt mèo" data-phase={mood.phase} data-sleeping={mood.sleeping}
-          onPointerUp={openPendingVideo} onPointerCancel={() => { pendingVideo.current = false; }}>
-          <div className="play-area">
+          >
+          <div className="play-area" inert={mood.phase === "furious"}>
           <div className="pet-frame" data-sofa={scene.plate.endsWith("lavender-pillow.webp")}>
             <PhotoPet carton={carton} boxStage={boxStage} placeCarton={placeCarton} boxChanged={boxChanged} quality={quality} onHesitate={setHesitating} previewing={!!meal && !tool.food} onFeed={tool.food ? giveFood : null} tool={tool} key={breed.id+scene.plate} breed={model} fat={fat} mood={mood} resetVersion={playthrough}
               onTouchPart={reactToTouch} onContactEnd={onContactEnd} />
@@ -306,7 +292,7 @@ export default function PettingApp() {
           {tool.food && <div className="mood-announcer"><span className="mood-bubble" role="status">{hesitating ? "😾 Cơm á? Mình muốn pate cơ…" : "Di chuyển món ăn để dẫn mèo tới nhé!"}</span></div>}
 
           </div>
-          <div className="care-tools" aria-label="Chăm sóc">
+          <div inert={mood.phase === "furious"} className="care-tools" aria-label="Chăm sóc">
             <button aria-pressed={tool==="hand"} onClick={()=>setTool("hand")}><span aria-hidden="true">✋</span> Vuốt</button>
             <button aria-pressed={tool==="brush"} onClick={()=>setTool("brush")}><span aria-hidden="true">🪮</span> Chải lông</button>
             <button aria-pressed={tool==="feather"} onClick={()=>setTool("feather")}><span aria-hidden="true">🪶</span> Cần câu</button>
