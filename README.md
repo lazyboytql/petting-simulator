@@ -8,26 +8,17 @@
 
 Vuốt má, chải lông và chơi cùng mèo ngay trong trình duyệt bằng chuột hoặc ngón tay.
 
-[Chạy thử](#chạy-thử) · [Cách chơi](#cách-chơi) · [Mô hình 3D](#mô-hình-3d) · [Giấy phép](#giấy-phép)
+**[🐾 Chơi ngay bản 3D](https://petting-simulator.vercel.app/)** · [Chơi bản 2D](https://petting-simulator.vercel.app/?mode=2d)
+
+[Cách chơi](#cách-chơi) · [Chạy trên máy](#chạy-trên-máy) · [Mô hình 3D](#mô-hình-3d) · [Giấy phép](#giấy-phép)
 
 </div>
 
 ![Giao diện Góc mèo với Cam mướp trên đệm vải, thanh tâm trạng và các dụng cụ chăm sóc](docs/goc-meo.webp)
 
-## Chạy thử
-
-Cài **Node.js 22 LTS** hoặc **24 LTS** và Git. Kho đã có sẵn mô hình, ảnh và âm thanh. Bạn có thể chơi ngay sau khi cài các gói npm, không cần cài Blender.
-
-```sh
-git clone https://github.com/lazyboytql/petting-simulator.git
-cd petting-simulator
-npm ci
-npm run dev
-```
-
-Mở [Góc mèo 3D](http://localhost:3000/) trong trình duyệt. Nếu máy chạy chậm, thử [chế độ 2D](http://localhost:3000/?mode=2d).
-
 ## Cách chơi
+
+Chọn một bé mèo, nhấn giữ rồi rê nhẹ trên má hoặc lưng. Thử làm quen với cả chín bé để mở khóa thành tựu **Vuốt đủ 9 giống mèo**.
 
 | Dụng cụ | Thao tác | Phản ứng của mèo |
 | --- | --- | --- |
@@ -44,6 +35,21 @@ Chọn khung mèo rồi nhấn <kbd>Space</kbd> để vuốt lưng hoặc <kbd>T
 ![Ragdoll trên đệm hồng, Xiêm trên nền xanh và Bengal trên nền đất nung](docs/bo-suu-tap.webp)
 
 Bạn có thể đặt tên cho từng bé, đổi bối cảnh hoặc bật chế độ thư giãn toàn màn hình. Tên, tâm trạng, độ thân thiết và thành tựu được lưu trong trình duyệt bằng `localStorage`. Đổi trình duyệt, tên miền hoặc cổng sẽ dùng vùng lưu khác.
+
+Bản trên Vercel dùng **Vercel Web Analytics** để thống kê lượt truy cập. Game không gửi tên mèo hay tiến trình chơi vào Analytics.
+
+## Chạy trên máy
+
+Cài **Node.js 22 hoặc 24** và Git. Kho đã có sẵn mô hình, ảnh và âm thanh nên bạn không cần cài Blender để chơi.
+
+```sh
+git clone https://github.com/lazyboytql/petting-simulator.git
+cd petting-simulator
+npm ci
+npm run dev
+```
+
+Mở [Góc mèo 3D](http://localhost:3000/) hoặc [chế độ 2D](http://localhost:3000/?mode=2d) trong trình duyệt.
 
 ## Mô hình 3D
 
