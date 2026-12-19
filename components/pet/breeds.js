@@ -5,6 +5,19 @@ const coatLengths = {
   "maine-coon":1.55, persian:1.65, bengal:.72, "scottish-fold":.94,
 };
 
+// Individual game characters, not breed behavior predictions.
+const traits={
+  orange:["Tinh nghịch",1.04,0,"feather","Cần câu"],
+  "british-longhair":["Điềm tĩnh",.86,-2,"brush","Chải lông"],
+  "british-shorthair":["Độc lập",.94,3,"head","Vuốt đầu"],
+  ragdoll:["Quấn người",.9,-4,"cheeks","Vuốt má"],
+  siamese:["Hiếu kỳ",1.15,2,"laser","Laser"],
+  "maine-coon":["Thân thiện",1,-3,"mouse","Chuột giả"],
+  persian:["Thư thả",.8,1,"box","Thùng carton"],
+  bengal:["Hiếu động",1.24,4,"yarn","Bóng len"],
+  "scottish-fold":["Dịu dàng",.96,-1,"back","Vuốt lưng"],
+};
+
 export const BREEDS = [
   { id: "orange", name: "Cam mướp", photo: "/textures/cat-orange.jpg", mask: "/textures/cat-mask.png", scene: CAT_SCENES.orange },
   // Shoulder, rear limit of the torso, width adjustment, tail radius and centerline.
@@ -28,4 +41,7 @@ export const BREEDS = [
     mask: `/textures/breeds-v2/${id}-mask.png`,
     scene: CAT_SCENES[id],
   })),
-];
+].map(breed=>{
+  const [personality,speed,sensitivity,favorite,preference]=traits[breed.id];
+  return {...breed,personality,speed,sensitivity,favorite,preference};
+});

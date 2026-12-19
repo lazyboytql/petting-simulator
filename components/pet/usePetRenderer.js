@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { SPINE, chase, headWeight, earWeight, bodyOffset, clamp, furY } from "@/systems/interaction/zones";
+import { SPINE, headWeight, earWeight, bodyOffset, clamp, furY } from "@/systems/interaction/zones";
+import { renderRatio } from "./quality";
+import { createHunt } from "./featherHunt";
 import { createTail } from "./tailPhysics";
 import { furSpring, followTarget } from "./motion";
 
@@ -73,7 +75,7 @@ function makeProgram(gl,fsSrc){
   return pr;
 }
 
-export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRef, fatRef, visualMood, meshRef, trial) {
+export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRef, fatRef, visualMood, meshRef, trial, pawsRef, qualityRef) {
  const { plate, light } = breed.scene;
  const [gpuReady, setGpuReady] = useState(false);
  // ------------------------- vòng đời WebGL + vật lý -------------------------
@@ -102,6 +104,9 @@ export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRe
   const fatDY=new Float32Array(N), tailW=new Float32Array(N);
   const posArr=new Float32Array(N*2), uvArr=new Float32Array(N*2);
   const tailRadius=breed.tailRadius || 7.5;
+  const hunt=createHunt(breed);
+  const paws=pawsRef.current.getContext("2d");
+  let showingPaws=false;
   const tail = createTail(breed.spine || SPINE, tailRadius, ASP, breed.id);
   for(let j=0;j<ROWS;j++) for(let i=0;i<COLS;i++){ const k=j*COLS+i, x=i/(COLS-1)*100, y=j/(ROWS-1)*100;
     baseX[k]=x; baseY[k]=y; uvArr[k*2]=x/100; uvArr[k*2+1]=1-y/100;
@@ -144,13 +149,14 @@ export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRe
   const pointers=pointersRef.current; // pointerId -> {x,y,lx,ly,down,tail:boolean}
   const S={press:0,purr:0,frame:0,idle:0,strokeX:0,strokeY:0};
   let W=0,H=0;
-  const resize=()=>{ const dpr=Math.min(1.5,window.devicePixelRatio||1);
+  const resize=()=>{ const dpr=renderRatio(qualityRef.current.mode,wrap.clientWidth,wrap.clientHeight);
     W=wrap.clientWidth; H=wrap.clientHeight; canvas.width=Math.round(W*dpr); canvas.height=Math.round(H*dpr);
     gl.viewport(0,0,canvas.width,canvas.height); };
+  qualityRef.current.resize=resize;
   resize(); const ro=new ResizeObserver(resize); ro.observe(wrap);
   const distSeg=(px,py,ax,ay,bx,by)=>{ const abx=bx-ax, aby=by-ay; const t=clamp(((px-ax)*abx+(py-ay)*aby)/Math.max(1e-6,abx*abx+aby*aby),0,1); const qx=ax+abx*t, qy=ay+aby*t; return Math.hypot(px-qx,py-qy); };
-  let shiftX=0, shiftY=0, turn=0, lastTouch=null, twitch=0;
-  let vx=0, vy=0, turnSpeed=0;
+  let turn=0, lastTouch=null, twitch=0;
+  let turnSpeed=0;
   let raf=0, lastT=performance.now();
   const draw=(now)=>{ raf=requestAnimationFrame(draw); const dt=Math.min(0.05,(now-lastT)/1000||0.016); lastT=now; const t=now/1000; S.frame++;
    if(!imgReady) return; // chờ ảnh gốc tải xong mới vẽ WebGL, tránh khung đen
@@ -158,7 +164,7 @@ export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRe
    const downPtrs=[...pointers.values()].filter(p=>p.down && phase !== "furious");
    const nDown=downPtrs.length;
 
-   const { sin, cosDelta } = tail.step(dt, visualMood.current, downPtrs, reducedMotion.matches || visualMood.current.sleeping);
+   let { sin, cosDelta } = tail.step(dt, visualMood.current, downPtrs, reducedMotion.matches || visualMood.current.sleeping);
    // ---------- LỰC VUỐT lên lưới + RÃNH LÔNG ----------
    // Phai dần rồi dọn sạch hẳn khi không còn ai chạm (tránh dư lượng 8-bit để lại vệt kẹt).
    g2.globalCompositeOperation="destination-out"; g2.fillStyle=`rgba(0,0,0,${1 - Math.exp(-dt * 2.6)})`; g2.fillRect(0,0,GW,GH);
@@ -213,16 +219,34 @@ export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRe
    if (lastTouch !== mood && mood.reaction && !mood.sleeping) twitch = .34;
    lastTouch = mood;
    twitch = Math.max(0,twitch-dt);
+   const pose=hunt(downPtrs[0],dt,reducedMotion.matches,mood.energy,mood.carton);
+   if(pose.swish){
+     const angle=Math.atan2(sin,cosDelta+1)+pose.swish*.21;
+     sin=Math.sin(angle);
+     cosDelta=Math.cos(angle)-1;
+   }
+   const C=Math.cos(pose.angle)*pose.scale,SN=Math.sin(pose.angle)*pose.scale;
+   if(showingPaws)paws.clearRect(0,0,960,510);
+   showingPaws=pose.paws.length>0;
+   for(const paw of pose.paws){
+     // Sample the shoulder coat for the lightweight photo renderer.
+     const photo=textureImages[0];
+     paws.save();
+     paws.setTransform(1.5*C,1.5*SN,-1.5*SN,1.5*C,1.5*paw.worldX,1.5*paw.worldY);
+     paws.rotate(Math.atan2(pose.cy+32*paw.side-paw.y,pose.cx-paw.x));
+     paws.beginPath();
+     paws.roundRect(-15,-14,78,28,14);
+     paws.clip();
+     paws.drawImage(photo,.32*photo.width,.41*photo.height,.13*photo.width,.08*photo.height,-15,-14,78,28);
+     paws.restore();
+   }
    const target = downPtrs[0] || contactRef.current;
    const look = target && (target.toy && downPtrs.length || mood.reaction === "grumpy" || mood.phase === "furious");
-   const aim = look && !reducedMotion.matches ? clamp((target.y-46)*.011,-.145,.145) : 0;
+   const aim = pose.active ? pose.look*.003 : look && !reducedMotion.matches ? clamp((target.y-46)*.011,-.145,.145) : 0;
    [turn,turnSpeed]=followTarget(turn,turnSpeed,aim,dt,15);
-   const [tx,ty]=chase(reducedMotion.matches ? null : downPtrs[0]);
-   [shiftX,vx]=followTarget(shiftX,vx,tx*.55,dt,8);
-   [shiftY,vy]=followTarget(shiftY,vy,ty*.55,dt,8);
    const pivot = breed.shoulder ?? 20;
    const hx=Math.sin(turn), hy=Math.cos(turn)-1;
-   const flick = reducedMotion.matches ? 0 : Math.sin(twitch*18.48)*twitch*4;
+   const flick = reducedMotion.matches ? 0 : pose.wiggle*2+Math.sin(twitch*18.48)*twitch*4;
    const [a,b,c,d]=furSpring(dt);
    for(let k=0;k<N;k++){
      const ox=offX[k], oy=offY[k];
@@ -236,7 +260,14 @@ export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRe
      const rx = (pivot-baseX[k])*ASP, ry=baseY[k]-44;
      x += head[k]*(ry*hx-rx*hy)/ASP;
      y += head[k]*(rx*hx+ry*hy) + ears[k]*flick;
-     posArr[k*2]=((x+shiftX)/100)*2-1; posArr[k*2+1]=1-((y+shiftY)/100)*2;
+     if(pose.active){
+       const u=x*6.4-pose.cx,v=y*3.4-pose.cy;
+       posArr[k*2]=(pose.x+C*u-SN*v)/320-1;
+       posArr[k*2+1]=1-(pose.y+SN*u+C*v)/170;
+     }else{
+       posArr[k*2]=(x/100)*2-1;
+       posArr[k*2+1]=1-(y/100)*2;
+     }
    }
    gl.bindBuffer(gl.ARRAY_BUFFER,posBuf); gl.bufferSubData(gl.ARRAY_BUFFER,0,posArr);
    // ---------- uniforms + vẽ ----------
@@ -274,9 +305,12 @@ export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRe
    gl.disable(gl.BLEND); gl.uniform1f(uL("uLayer"),0);
    gl.uniform2f(uL("uShadowShift"),0,0);
    gl.bindBuffer(gl.ARRAY_BUFFER,statBuf); gl.vertexAttribPointer(aPos,2,gl.FLOAT,false,0,0);
-   gl.drawElements(gl.TRIANGLES,idx.length,gl.UNSIGNED_SHORT,0);
+   if(mood.carton){
+     gl.clearColor(0,0,0,0);
+     gl.clear(gl.COLOR_BUFFER_BIT);
+   }else gl.drawElements(gl.TRIANGLES,idx.length,gl.UNSIGNED_SHORT,0);
    // Lớp 1: con mèo (lưới biến dạng) trộn lên nền theo alpha của hình bóng mèo.
-   gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ZERO,gl.ONE);   // giữ alpha đích = 1 để không lộ ảnh gốc ở viền
+   gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
    gl.bindBuffer(gl.ARRAY_BUFFER,posBuf); gl.vertexAttribPointer(aPos,2,gl.FLOAT,false,0,0);
    // The shadow follows the same moving mesh as the tail and body.
    gl.uniform1f(uL("uLayer"),2);
@@ -309,12 +343,13 @@ export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRe
    cancelAnimationFrame(raf);
    meshRef.current = null;
    ro.disconnect();
+   qualityRef.current.resize=null;
    canvas.removeEventListener("webglcontextlost", onContextLost);
    for (const image of textureImages) image.onload = null;
    for (const texture of [photoTex, plateTex, maskTex, grooveTex]) gl.deleteTexture(texture);
    for (const buffer of [posBuf, statBuf, uvBuf, idxBuf]) gl.deleteBuffer(buffer);
    gl.deleteProgram(prog);
   };
- }, [breed, light, plate, wrapRef, canvasRef, pointersRef, contactRef, fatRef, visualMood, meshRef, trial]);
+ }, [breed, light, plate, wrapRef, canvasRef, pointersRef, contactRef, fatRef, visualMood, meshRef, trial, pawsRef, qualityRef]);
  return gpuReady;
 }

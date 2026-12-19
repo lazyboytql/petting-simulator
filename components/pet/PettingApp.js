@@ -1,14 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { awards, unlock } from "@/systems/awards";
+import { PlayStats, usePlayStats } from "./PlayStats";
+import { toys } from "./toys";
+import Meal from "./Meal";
+import { foods, drawFood } from "@/systems/food";
+import { awards, progress, unlock } from "@/systems/awards";
 import Image from "next/image";
 import PhotoPet from "./PhotoPet";
 import { BREEDS } from "./breeds";
 import { MoodDashboard, MoodReaction } from "./MoodDisplay";
 import { petAudio } from "@/systems/audio/PetAudio";
 import { load, save } from "@/systems/persistence/store";
-import { buzz, resumeMood, feed, coolDown, nap, createMood, finishFury, FURY_DURATION_MS, touchMood, VIDEO_URL } from "@/systems/mood";
+import { buzz, tickNeeds, resumeMood, feed, coolDown, nap, createMood, finishFury, FURY_DURATION_MS, touchMood, VIDEO_URL } from "@/systems/mood";
 import "@/styles/app.css";
 
 function initialBreed() {
@@ -23,11 +27,24 @@ function initialBreed() {
 
 export default function PettingApp() {
   const [breed, setBreed] = useState(initialBreed);
+  const [stats,record]=usePlayStats();
   const [history,setHistory] = useState(() => {
     const saved = load("awards",null);
     return Array.isArray(saved?.seen) ? saved : {seen:[]};
   });
-  useEffect(()=>save("awards",history),[history]);
+  const previousAwards=useRef(history);
+  const [notification,notify]=useState("");
+  useEffect(()=>{
+    save("awards",history);
+    const earned=awards.filter(([key])=>history[key] && !previousAwards.current[key]);
+    previousAwards.current=history;
+    if(earned.length)notify(earned.map(([,name])=>name).join(" · "));
+  },[history]);
+  useEffect(()=>{
+    if(!notification)return;
+    const timer=setTimeout(()=>notify(""),3000);
+    return ()=>clearTimeout(timer);
+  },[notification]);
   const [bonds,setBonds] = useState(() => load("bonds", {}) || {});
   const bond = Math.min(100,Math.max(0,Number(bonds[breed.id]) || 0));
   useEffect(() => save("bonds",bonds),[bonds]);
@@ -39,8 +56,23 @@ export default function PettingApp() {
     const saved = load("volume", .8);
     return typeof saved === "number" ? Math.max(0, Math.min(1, saved)) : .8;
   });
+  const [carton,setCarton]=useState(null);
+  const [boxStage,setBoxStage]=useState("");
+  function placeCarton(box){
+    setCarton(box);
+    setBoxStage("turning");
+    setTool("hand");
+    publishMood({...moodRef.current,sleeping:false,strokes:0,reaction:null,part:null});
+  }
+  function boxChanged(stage){
+    setBoxStage(stage);
+    if(stage==="gone")setCarton(null);
+  }
   const [tool, setTool] = useState("hand");
+  const [hesitating,setHesitating]=useState(false);
+  const meal=tool.food || foods.find(item=>item.id===tool);
   const [vibrate,setVibrate] = useState(() => load("buzz",true) === true);
+  const [quality,setQuality]=useState(()=>load("quality","auto"));
   const [night, setNight] = useState(() => load("night", false) === true);
   const [fat, setFat] = useState(() => Math.max(-1, Math.min(1, Number(load("fat", 0)) || 0)));
   const [mood, setMood] = useState(() => resumeMood(load("mood:"+breed.id,null)));
@@ -87,17 +119,32 @@ export default function PettingApp() {
   const idleSince = useRef(Date.now());
   useEffect(() => { save("mood:"+breed.id,{ ...mood,time:Date.now() }); },[breed.id,mood]);
   const onContactEnd = useCallback(() => {
+    const current=moodRef.current;
+    if(current.part==="toy" && current.reaction){
+      publishMood({...current,reaction:null,part:null});
+    }
     if (idleSince.current === Infinity) idleSince.current = Date.now();
     clearTimeout(purrTimer.current);
     if (moodRef.current.happiness === 100 && !moodRef.current.sleeping) {
       purrTimer.current = setTimeout(() => petAudio.stopPurr(), 1800);
     } else petAudio.stopPurr();
-  }, []);
+  }, [publishMood]);
 
   useEffect(() => {
     const timer = setInterval(() => {
-      const current = moodRef.current;
+      const playing=moodRef.current.part==="toy" && idleSince.current===Infinity;
+      const current=tickNeeds(moodRef.current,playing);
+      if(playing && !current.energy){
+        setTool("hand");
+        setPlaythrough(value=>value+1);
+        idleSince.current=Date.now();
+      }
+      if(current!==moodRef.current)publishMood(current);
       if (Date.now() - idleSince.current < 4000) return;
+      if(current.reaction==="rest" || current.reaction==="full"){
+        if(current.anger)publishMood({...coolDown(current),reaction:current.reaction});
+        return;
+      }
       const next = nap(coolDown(current));
       if (next !== current) publishMood(next);
     }, 1000);
@@ -110,14 +157,27 @@ export default function PettingApp() {
     window.open(VIDEO_URL, "_blank", "noopener,noreferrer");
   }
 
-  const reactToTouch = useCallback((part) => {
+  const reactToTouch = useCallback((part,initial=false) => {
     const current = moodRef.current;
     clearTimeout(purrTimer.current);
     idleSince.current = Infinity;
-    const next = touchMood(current, part, tool, bond);
+    if(part==="hunt" && current.energy<25 && current.part!=="toy"){
+      publishMood({...current,reaction:"rest",part:null});
+      setTool("hand");
+      return "rest";
+    }
+    if(part==="hunt"){
+      petAudio.stopPurr();
+      publishMood({...current,tool,part:"toy",reaction:"hunting",sleeping:false,strokes:0});
+      return "hunting";
+    }
+    const next = touchMood(current, part, tool, bond, breed);
     if (next === current) return current.reaction;
     publishMood(next);
 
+    if(part==="toy" && ["liked","comfort"].includes(next.reaction))record("catches");
+    if(initial && part!=="toy" && next.reaction!=="awake")record("pets");
+    if(next.phase==="furious")record("fury");
     setHistory(old => unlock(old,current,next,breed.id));
     if (vibrate) buzz(navigator,next.reaction);
     if (next.phase === "furious") {
@@ -138,7 +198,7 @@ export default function PettingApp() {
       else if (next.reaction === "grumpy") petAudio.play("cat", part, "protest");
     }
     return next.reaction;
-  }, [publishMood, tool, breed.id, bond, vibrate]);
+  }, [publishMood, tool, breed, bond, vibrate, record]);
 
   useEffect(() => {
     if (mood.phase !== "furious") return;
@@ -149,15 +209,30 @@ export default function PettingApp() {
     return () => window.clearTimeout(timer);
   }, [mood.phase, publishMood]);
 
+  function carryFood(event) {
+    const {clientX,clientY,detail}=event;
+    publishMood({...moodRef.current,sleeping:false,strokes:0,reaction:null});
+    setHesitating(false);
+    const waitMs=meal.id==="rice" ? (1+Math.floor(Math.random()*3))*1000 : 0;
+    setTool({food:meal,clientX,clientY,keyboard:detail===0,waitMs});
+  }
+
   function giveFood() {
+    if(!meal || moodRef.current.hunger<10 || moodRef.current.phase==="furious")return;
     onContactEnd();
     idleSince.current = Date.now();
-    publishMood(feed(moodRef.current));
+    const before=moodRef.current;
+    const after=feed(before,meal.id);
+    record("meals");
+    setTool("hand");
+    publishMood(after);
+    setHistory(old=>unlock(old,before,after,breed.id));
     if(moodRef.current.happiness === 100) { petAudio.startPurr(); onContactEnd(); }
-    petAudio.play("cat", "nose", "chirp");
+    petAudio.eat(meal.id);
   }
 
   function resetMood() {
+    if(meal)setTool("hand");
     pendingVideo.current = false;
     onContactEnd();
     publishMood(createMood());
@@ -171,6 +246,7 @@ export default function PettingApp() {
     resetMood();
     idleSince.current = Date.now();
     publishMood(resumeMood(load("mood:"+item.id,null)));
+    setCarton(null);
     setBreed(item);
   }
 
@@ -179,6 +255,19 @@ export default function PettingApp() {
       if (document.fullscreenElement) await document.exitFullscreen();
       else await appRef.current?.requestFullscreen?.();
     } catch {}
+  }
+
+  const menu=useRef(null);
+  const [section,setSection]=useState("Tùy chỉnh");
+  const [page,setPage]=useState(0);
+  const perPage=3;
+  const pages=Math.ceil(awards.length/perPage);
+  function openMenu(name){
+    if(tool.food)setTool(tool.food.id);
+    setPlaythrough(value=>value+1);
+    setSection(name);
+    setPage(0);
+    menu.current.showModal();
   }
 
   return (
@@ -191,67 +280,65 @@ export default function PettingApp() {
       <div className="pet-workspace">
         <header className="pet-heading">
           <h1>Góc mèo<span aria-hidden="true">.</span></h1>
-          <p>Thử vuốt nhẹ má hoặc đỉnh đầu mèo nhé.</p>
+          <button className="cat-picker" onClick={()=>openMenu("Chọn mèo")} aria-haspopup="dialog">
+            <strong>{nickname.trim() || breed.name}</strong> ▾
+          </button>
+          <span className="bond">♥ {bond}%</span>
+          <button className="hamburger" aria-label="Mở menu" aria-haspopup="dialog" onClick={()=>openMenu("Tùy chỉnh")}>
+            <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
+          </button>
         </header>
         <MoodDashboard mood={mood} onReset={resetMood} />
         <section className="pet-stage" aria-label="Khung vuốt mèo" data-phase={mood.phase} data-sleeping={mood.sleeping}
           onPointerUp={openPendingVideo} onPointerCancel={() => { pendingVideo.current = false; }}>
+          <div className="play-area">
           <div className="pet-frame" data-sofa={scene.plate.endsWith("lavender-pillow.webp")}>
-            <PhotoPet tool={tool} key={breed.id+scene.plate} breed={model} fat={fat} mood={mood} resetVersion={playthrough}
+            <PhotoPet carton={carton} boxStage={boxStage} placeCarton={placeCarton} boxChanged={boxChanged} quality={quality} onHesitate={setHesitating} previewing={!!meal && !tool.food} onFeed={tool.food ? giveFood : null} tool={tool} key={breed.id+scene.plate} breed={model} fat={fat} mood={mood} resetVersion={playthrough}
               onTouchPart={reactToTouch} onContactEnd={onContactEnd} />
+            {meal && !tool.food && <button className="meal-card" onClick={carryFood}>
+              <Meal food={meal}/><span aria-live="polite">{meal.name}</span><strong>Cho ăn</strong>
+            </button>}
           </div>
+          {notification && <div className="unlock-toast" role="status">🏅 {notification}</div>}
           {mood.happiness === 100 && !mood.sleeping && <span className="pet-love" aria-label="Hạnh phúc tối đa">♥</span>}
-          <MoodReaction mood={mood} />
+          {!meal && tool!=="box" && <MoodReaction mood={mood} />}
+          {tool==="box" && <div className="mood-announcer"><span className="mood-bubble">Chạm để đặt thùng cho mèo nằm</span></div>}
+          {tool.food && <div className="mood-announcer"><span className="mood-bubble" role="status">{hesitating ? "😾 Cơm á? Mình muốn pate cơ…" : "Di chuyển món ăn để dẫn mèo tới nhé!"}</span></div>}
 
+          </div>
           <div className="care-tools" aria-label="Chăm sóc">
-            <button aria-pressed={tool==="hand"} onClick={()=>setTool("hand")}>✋ Vuốt</button>
-            <button aria-pressed={tool==="brush"} onClick={()=>setTool("brush")}>🪮 Chải lông</button>
-            <button aria-pressed={tool==="feather"} onClick={()=>setTool("feather")}>🪶 Cần câu</button>
-            <button aria-pressed={tool==="laser"} onClick={()=>setTool("laser")}>🔴 Laser</button>
-            <button disabled={mood.phase === "furious"} onClick={giveFood}>🥫 Pate</button>
-          </div>
-          <div className="stage-footer">
-            <div className="pet-caption">
-              <div className="scene-name">
-                <h2>{nickname.trim() || breed.name}</h2>
-                <p>{scene.name}</p>
-                <p>♥ Thân thiết {bond}%</p>
-              </div>
-
-            </div>
-
-            <div className="pet-actions">
-              <button onClick={()=>{
+            <button aria-pressed={tool==="hand"} onClick={()=>setTool("hand")}><span aria-hidden="true">✋</span> Vuốt</button>
+            <button aria-pressed={tool==="brush"} onClick={()=>setTool("brush")}><span aria-hidden="true">🪮</span> Chải lông</button>
+            <button aria-pressed={tool==="feather"} onClick={()=>setTool("feather")}><span aria-hidden="true">🪶</span> Cần câu</button>
+            <button aria-pressed={tool==="laser"} onClick={()=>setTool("laser")}><span aria-hidden="true">🔴</span> Laser</button>
+            <button disabled={mood.phase === "furious"} aria-pressed={!!meal} onClick={()=>{
+              if(moodRef.current.hunger<10){
                 setTool("hand");
-                setRelax(true);
-                if (!document.fullscreenElement) toggleFullscreen();
-              }}>Thư giãn</button>
-              <button type="button" aria-label="Tắt tiếng" aria-pressed={muted} onClick={() => setMuted(!muted)}>
-                {muted ? "Bật tiếng" : "Tắt tiếng"}
-              </button>
-              <button type="button" aria-label="Chế độ tối" aria-pressed={night} onClick={() => setNight(!night)}>
-                {night ? "Chế độ sáng" : "Chế độ tối"}
-              </button>
-              {typeof document !== "undefined" && document.fullscreenEnabled && (
-                <button type="button" onClick={toggleFullscreen}>{fullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}</button>
-              )}
-            </div>
+                publishMood({...moodRef.current,part:null,reaction:"full"});
+              }else setTool(drawFood().id);
+            }}><span aria-hidden="true">🥫</span> Pate</button>
+            <button aria-pressed={!!toys[tool] && !["laser","feather"].includes(tool)} onClick={()=>openMenu("Đồ chơi")}><span aria-hidden="true">🧸</span> Đồ chơi</button>
           </div>
-          {tool === "laser" && <p className="toy-hint">Kéo chấm đỏ trên nền để mèo đuổi theo.</p>}
-          {tool === "feather" && <p className="toy-hint">Nhấn giữ rồi kéo lông vũ quanh mèo để dụ mèo vờn.</p>}
-          <ul className="pet-guide" id="pet-guide" aria-label="Vùng vuốt mèo trong game">
-            <li><strong>Rất thích</strong> Má, đỉnh đầu</li>
-            <li><strong>Thích nhẹ</strong> Lưng</li>
-            <li><strong>Nhạy cảm</strong> Mũi, tai, chân, hông và bụng</li>
-            <li><strong>Dễ giận nhất</strong> Đuôi</li>
-          </ul>
-          <p className="pet-shortcuts" id="pet-shortcuts">
-            Khi chọn khung mèo, nhấn <kbd>Space</kbd> để vuốt lưng hoặc <kbd>T</kbd> để chạm đuôi.
-          </p>
         </section>
-        <aside className="pet-panel">
+      </div>
+      <dialog ref={menu} className="game-menu" aria-label="Menu trò chơi"
+        onClick={event=>{if(event.target===menu.current)menu.current.close()}}>
+        <div className="menu-body">
+          <nav aria-label="Mục trong menu">
+            {["Tùy chỉnh","Thành tựu","Thống kê","Hướng dẫn"].map(name=>
+              <button key={name} aria-pressed={section===name} onClick={()=>setSection(name)}>{name}</button>)}
+            <button aria-label="Đóng menu" onClick={()=>menu.current.close()}>×</button>
+          </nav>
+          {section==="Thống kê" && <PlayStats stats={stats}/>}
+          {section==="Đồ chơi" && <section>
+            <strong>Chọn đồ chơi</strong>
+            <div className="toy-list">{Object.entries(toys).map(([id,item])=>
+              <button key={id} aria-pressed={tool===id} onClick={()=>{setTool(id);menu.current.close()}}>{item.icon} {item.name}</button>)}</div>
+            <p>Thả bóng len để chơi 5 giây. Chạm để đặt thùng. Dùng đồ chơi khác hoặc cho ăn để gọi mèo ra.</p>
+          </section>}
+          {section==="Chọn mèo" &&
           <section className="pet-breeds" aria-labelledby="breed-title">
-            <h2 id="breed-title">Chọn mèo</h2>
+            <h2 id="breed-title">{breed.personality} · Thích {breed.preference.toLowerCase()}</h2>
             <div className="breed-list">
               {BREEDS.map((item) => (
                 <button
@@ -259,7 +346,7 @@ export default function PettingApp() {
                   className="breed-option"
                   key={item.id}
                   aria-pressed={breed.id === item.id}
-                  onClick={() => chooseBreed(item)}
+                  onClick={()=>{chooseBreed(item);menu.current.close()}}
                 >
                   <span className="breed-swatch" style={{ backgroundColor: item.scene.ground }}><Image src={item.photo} alt="" width={168} height={89} /></span>
                   <span>{typeof names[item.id] === "string" && names[item.id].trim() || item.name}</span>
@@ -267,18 +354,22 @@ export default function PettingApp() {
               ))}
             </div>
           </section>
-
-          <details className="pet-settings medals">
-            <summary>Thành tựu · {awards.filter(([key])=>history[key]).length}/{awards.length}</summary>
-            {awards.map(([key,title,hint])=><p key={key}>
-              <strong>{history[key] ? "🏅" : "○"} {title}</strong><br/>{hint}
-            </p>)}
-          </details>
-          <details className="pet-settings">
-            <summary>Tùy chỉnh</summary>
+          }
+          {section==="Tùy chỉnh" && <section className="pet-settings">
             {typeof navigator.vibrate === "function" && <label>Rung khi giận
               <input type="checkbox" checked={vibrate} onChange={e=>{setVibrate(e.target.checked);save("buzz",e.target.checked)}}/>
             </label>}
+            <label>Đồ họa
+              <select aria-label="Đồ họa" className="care-control" value={quality} onChange={e=>{
+                setQuality(e.target.value);
+                save("quality",e.target.value);
+              }}>
+                <option value="auto">Tự động</option>
+                <option value="low">Thấp</option>
+                <option value="medium">Trung bình</option>
+                <option value="high">Cao</option>
+              </select>
+            </label>
             <label>Bối cảnh
               <select className="care-control" value={background} onChange={e=>{
                 setBackground(e.target.value);
@@ -302,9 +393,53 @@ export default function PettingApp() {
               <input type="range" min="-1" max="1" step=".05" value={fat}
                 onChange={(event) => setFat(Number(event.target.value))} />
             </label>
-          </details>
-        </aside>
-      </div>
+            <div className="pet-actions">
+              <button onClick={()=>{
+                menu.current.close();
+                setTool("hand");
+                setRelax(true);
+                if (!document.fullscreenElement) toggleFullscreen();
+              }}>Thư giãn</button>
+              <button type="button" aria-label="Tắt tiếng" aria-pressed={muted} onClick={() => setMuted(!muted)}>
+                {muted ? "Bật tiếng" : "Tắt tiếng"}
+              </button>
+              <button type="button" aria-label="Chế độ tối" aria-pressed={night} onClick={() => setNight(!night)}>
+                {night ? "Chế độ sáng" : "Chế độ tối"}
+              </button>
+              {typeof document !== "undefined" && document.fullscreenEnabled && (
+                <button type="button" onClick={()=>{menu.current.close();toggleFullscreen();}}>{fullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}</button>
+              )}
+            </div>
+          </section>}
+          {section==="Thành tựu" && <section className="medals" aria-live="polite">
+            <strong>Đã mở khóa {awards.filter(([key])=>history[key]).length}/{awards.length}</strong>
+            {awards.slice(page*perPage,(page+1)*perPage).map(([key,title,hint])=><p key={key}>
+              <span className="count">{progress(key,history)}</span>
+              <strong>{history[key] ? "🏅" : "○"} {title}</strong><br/>{hint}
+            </p>)}
+            <div className="pages">
+              <button disabled={!page} onClick={()=>setPage(page-1)}>Trước</button>
+              <span>{page+1} / {pages}</span>
+              <button disabled={page===pages-1} onClick={()=>setPage(page+1)}>Tiếp</button>
+            </div>
+          </section>}
+          <section hidden={section!=="Hướng dẫn"}>
+            <strong>{breed.personality} · Thích {breed.preference.toLowerCase()} · ♥ {bond}%</strong>
+          <p className="toy-hint">Chọn Pate, nhấn “Cho ăn” rồi di chuột hoặc kéo món ăn bằng ngón tay. Giữ món gần miệng để bé ăn.</p>
+          <p className="toy-hint">Nhấn giữ rồi kéo chấm đỏ hoặc lông vũ để mèo đuổi theo và vồ.</p>
+
+          <ul className="pet-guide" id="pet-guide" aria-label="Vùng vuốt mèo trong game">
+            <li><strong>Rất thích</strong> Má, đỉnh đầu</li>
+            <li><strong>Thích nhẹ</strong> Lưng</li>
+            <li><strong>Nhạy cảm</strong> Mũi, tai, chân, hông và bụng</li>
+            <li><strong>Dễ giận nhất</strong> Đuôi</li>
+          </ul>
+          <p className="pet-shortcuts" id="pet-shortcuts">
+            Khi chọn khung mèo, nhấn <kbd>Space</kbd> để vuốt lưng hoặc <kbd>T</kbd> để chạm đuôi.
+          </p>
+          </section>
+        </div>
+      </dialog>
     </main>
   );
 }

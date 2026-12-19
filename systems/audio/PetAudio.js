@@ -39,6 +39,24 @@ export class PetAudio{
  }
  noise({dur=0.3,peak=0.08,freq=500}={}){ if(!this.ensure())return; const t=this.ctx.currentTime; const len=this.ctx.sampleRate*dur; const buf=this.ctx.createBuffer(1,len,this.ctx.sampleRate); const d=buf.getChannelData(0); for(let i=0;i<len;i++)d[i]=Math.random()*2-1;
   const s=this.ctx.createBufferSource(); s.buffer=buf; const f=this.ctx.createBiquadFilter(); f.type="lowpass"; f.frequency.value=freq; const g=this.ctx.createGain(); this.env(g,t,0.03,peak,dur); s.connect(f); f.connect(g); g.connect(this.master); s.start(t); }
+ eat(food){
+  if(this.muted || !this.ensure())return;
+  const ctx=this.ctx;
+  for(let i=0;i<3;i++){
+   const time=ctx.currentTime+.31*i;
+   const sound=ctx.createBufferSource(),filter=ctx.createBiquadFilter(),gain=ctx.createGain();
+   const samples=ctx.createBuffer(1,Math.ceil(ctx.sampleRate*.18),ctx.sampleRate);
+   const data=samples.getChannelData(0);
+   for(let j=0;j<data.length;j++)data[j]=Math.random()*2-1;
+   sound.buffer=samples;
+   filter.type="bandpass";
+   filter.frequency.setValueAtTime(food==="soup"?540:1650,time);
+   filter.frequency.exponentialRampToValueAtTime(food==="soup"?1250:430,time+.16);
+   this.env(gain,time,.022,.23,.17);
+   sound.connect(filter).connect(gain).connect(this.master);
+   sound.start(time);
+  }
+ }
  startPurr(species="cat"){ if(!this.ensure()||this.purrNodes||this.recorded("Cat_purring",true))return; const t=this.ctx.currentTime;
   const o=this.ctx.createOscillator(); o.type=species==="cat"?"sawtooth":"sine"; o.frequency.value=species==="cat"?52:38;
   const am=this.ctx.createOscillator(); am.frequency.value=species==="cat"?25:7; const amg=this.ctx.createGain(); amg.gain.value=0.5; am.connect(amg);

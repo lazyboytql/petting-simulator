@@ -134,7 +134,7 @@ export function addFur(body,breed) {
     shader.fragmentShader="uniform sampler2D comb;\n"+shader.fragmentShader.replace("#include <map_fragment>",`
       vec4 fur = texture2D(comb,vMapUv);
       vec2 flow = fur.rg - vec2(128./255.);
-      diffuseColor *= texture2D(map,vMapUv-flow*vec2(.013,.024));
+      diffuseColor *= texture2D(map,vMapUv-flow*vec2(.013,.024),-.4);
       diffuseColor.rgb *= 1.-fur.b*.60+fur.a*.15;
     `);
   };

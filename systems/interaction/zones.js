@@ -123,8 +123,3 @@ export function headWeight(breed,x) {
   const neck = breed.shoulder ?? 20;
   return 1 - sstep(neck-5,Math.min(37,neck+9),x);
 }
-
-export function chase(pointer) {
-  if (!pointer || !pointer.laser) return [0,0];
-  return [clamp((pointer.x-32)*.21,-5,9),clamp((pointer.y-44)*.25,-7,6)];
-}

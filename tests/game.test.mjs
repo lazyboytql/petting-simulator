@@ -1,23 +1,57 @@
+import { createHunt } from "../components/pet/featherHunt.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { BREEDS } from "../components/pet/breeds.js";
-import { pawCoats, pawPose } from "../components/pet/featherPaws.js";
+import { forelegGeometry, pawCoats } from "../components/pet/featherPaws.js";
 
-test("both forepaws reach for the lure and alternate even at portrait edges",()=>{
+test("all forelegs have complete texture coordinates and a tapered wrist",()=>{
+  for(const breed of BREEDS)for(const side of [-1,1]){
+    const mesh=forelegGeometry(breed,side);
+    const {position,normal,color,uv}=mesh.attributes;
+    for(const attr of [position,normal,color,uv]){
+      assert.equal(attr.count,position.count);
+      assert.ok(attr.array.every(Number.isFinite));
+    }
+    assert.ok(uv.array.every(n=>n>=0 && n<=1));
+    const span=row=>position.getX(row*64+16)-position.getX(row*64+48);
+    assert.ok(span(6)<span(2) && span(6)<span(9),breed.id);
+    mesh.dispose();
+  }
+});
+
+test("only contact during a pounce scores, once per held lure",()=>{
   for(const breed of BREEDS){
     assert.ok(pawCoats[breed.id]);
-    for(const portrait of [false,true]){
-      for(const target of [{x:0,y:45},{x:25,y:0},{x:25,y:100},{x:100,y:45}]){
-        for(const side of [-1,1]){
-          const a=pawPose(breed,side,target,0,portrait,false);
-          const b=pawPose(breed,side,target,Math.PI,portrait,false);
-          assert.ok(Math.hypot(a.x-b.x,a.y-b.y)>8,breed.id);
-          assert.ok((a.x-a.cx)*(target.x*6.4-a.cx)+(a.y-a.cy)*(target.y*3.4-a.cy)>0);
-          assert.equal(a.swipe,side===1?1:0);
-        }
+    const hunt=createHunt(breed,()=>.5);
+    let hits=0,resumes=0;
+    const hand={toy:true,onCatch:()=>hits++,onResume:()=>resumes++};
+    for(const [x,y] of [[57,45],[0,45],[50,0],[50,100],[100,45],[50,50]]){
+      Object.assign(hand,{x,y});
+      const before=hits;
+      for(let i=0;i<210;i++){
+        const last=hits;
+        const pose=hunt(hand,1/60);
+        if(i<15)assert.equal(hits,before);
+        if(hits>last)assert.ok(pose.paws.some(p=>Math.hypot(p.worldX-x*6.4,p.worldY-y*3.4)<=16*pose.scale));
       }
+      assert.equal(hits,before+1,breed.id);
+      assert.equal(resumes,before);
     }
+    for(let i=0;i<120;i++)assert.equal(hunt(null,1/60).paws.length,0);
+    assert.equal(hunt(null,1/60).active,false);
   }
+});
+
+test("dodging a committed swipe misses and the cat tries again",()=>{
+  const hunt=createHunt(BREEDS[0],()=>.5);
+  let hits=0;
+  const h={toy:true,x:15,y:50,onCatch:()=>hits++};
+  for(let i=0;i<120;i++)if(hunt(h,.02).paws[0].swipe>.1)break;
+  h.x=90;
+  for(let i=0;i<23;i++)hunt(h,.02);
+  assert.equal(hits,0);
+  for(let i=0;i<160;i++)hunt(h,.02);
+  assert.equal(hits,1);
 });
 test("all nine 3D coats have a texture, skin and seven tail joints",()=>{
   for (const breed of BREEDS) {
@@ -205,6 +239,131 @@ test("eight gentle strokes allow sleep and the next touch wakes without anger",(
   assert.equal(touch(nap(m),"tail").reaction,"awake");
 });
 
+import { tickNeeds } from "../systems/mood.js";
+import { gestures } from "../components/pet/catGestures.js";
+import { toys } from "../components/pet/toys.js";
+import { progress } from "../systems/awards.js";
+
+test("hunger recovers after meals and removes the refusal at 10%",()=>{
+  const full={...feed({...createMood(),hunger:20}),reaction:"full"};
+  assert.equal(full.hunger,0);
+  assert.equal(tickNeeds(full,false,full.lastMeal+39999).reaction,"full");
+  const ready=tickNeeds(full,false,full.lastMeal+40000);
+  assert.equal(ready.hunger,10);
+  assert.equal(ready.reaction,null);
+});
+test("exhaustion ends a hunt and rest allows play again",()=>{
+  let m=tickNeeds({...createMood(),energy:3,part:"toy"},true);
+  assert.equal(m.energy,0);
+  assert.equal(m.part,null);
+  assert.equal(m.reaction,"rest");
+  for(let i=0;i<9;i++)m=tickNeeds(m,false);
+  assert.equal(m.energy,27);
+  assert.equal(m.reaction,null);
+  assert.equal(tickNeeds({...m,sleeping:true},false).energy,33);
+});
+test("each cat has a playable preference and individual temperament",()=>{
+  assert.equal(new Set(BREEDS.map(b=>b.personality)).size,9);
+  for(const cat of BREEDS){
+    const favorite=cat.favorite;
+    const part=toys[favorite]?"toy":favorite==="brush"?"back":favorite;
+    const tool=toys[favorite]||favorite==="brush"?favorite:"hand";
+    const m=createMood();
+    assert.equal(touch(m,part,tool,0,cat).happiness,touch(m,part,tool).happiness+3);
+    assert.equal(touch(m,"tail","hand",0,cat).anger,52+cat.sensitivity);
+  }
+});
+test("idle gestures extend, groom, yawn, settle and retract",()=>{
+  const pose={cx:134,cy:162};
+  assert.equal(gestures(6,pose).paws.length,2);
+  assert.equal(gestures(13.5,pose).paws.length,1);
+  assert.ok(gestures(21,pose).yawn>.9);
+  assert.ok(gestures(25,pose).settle>.9);
+  assert.equal(gestures(30,pose).paws.length,0);
+});
+test("progress is capped and old saved awards remain complete",()=>{
+  assert.equal(progress("hunter",{seen:[],catches:3}),"3/5");
+  assert.equal(progress("hunter",{seen:[],catches:7}),"5/5");
+  assert.equal(progress("chef",{seen:[],chef:true}),"3/3");
+});
+import { drawFood } from "../systems/food.js";
+test("food follows the muzzle, never a paw, and is eaten once after contact",()=>{
+  for(const breed of BREEDS){
+    const hunt=createHunt(breed);
+    let meals=0;
+    const food={food:true,x:80,y:40,onEat:()=>meals++};
+    for(let i=0;i<90;i++){
+      food.x=i%12<6?15:85;
+      assert.equal(hunt(food,1/60).paws.length,0);
+    }
+    assert.equal(meals,0);
+    food.x=60;
+    for(let i=0;i<240;i++)hunt(food,1/60);
+    assert.equal(meals,1);
+    assert.equal(hunt(null,.02,true).active,false);
+  }
+});
+
+test("rice requires uninterrupted muzzle contact for the selected 1, 2 or 3 seconds",()=>{
+  for(const waitMs of [1000,2000,3000]){
+    let time=0,meals=0,waiting=false;
+    const hunt=createHunt(BREEDS[0],Math.random,()=>time);
+    const rice={food:true,waitMs,x:20,y:50,onHesitate:value=>waiting=value,onEat:()=>meals++};
+    const approach=()=>{for(let i=0;i<180&&!waiting;i++)hunt(rice,1/60);assert.ok(waiting)};
+    approach();
+    time=waitMs-1;
+    hunt(rice,.02);
+    assert.equal(meals,0);
+    rice.x=80;
+    hunt(rice,.02);
+    assert.equal(waiting,false);
+    approach();
+    time+=waitMs-1;
+    hunt(rice,.02);
+    assert.equal(meals,0);
+    time++;
+    hunt(rice,.02);
+    hunt(rice,.02);
+    assert.equal(meals,1);
+  }
+});
+
+test("food draw uses 55/30/15 weighted intervals",()=>{
+  const counts={};
+  for(let i=0;i<100;i++){
+    const {id}=drawFood(()=>i/100);
+    counts[id]=(counts[id]||0)+1;
+  }
+  assert.deepEqual(counts,{pate:55,soup:30,rice:15});
+});
+
+test("meals count distinct dishes and breeds without petting badges",()=>{
+  const before={...createMood(),happiness:90};
+  let history={seen:[]};
+  for(const breed of BREEDS){
+    for(const dish of ["pate","pate","rice"])
+      history=unlock(history,before,feed(before,dish),breed.id);
+  }
+  assert.ok(history.dinner && !history.chef && !history.gold && !history.first);
+  history=unlock(history,before,feed(before,"soup"),"orange");
+  assert.ok(history.chef);
+});
+
+test("achievements track catches, matching laser partners and distinct brushed cats",()=>{
+  const before=createMood();
+  let h={seen:[]};
+  const play=(tool,id,part="toy")=>{h=unlock(h,before,touch(before,part,tool),id)};
+  play("laser","bengal");
+  for(let i=0;i<4;i++)play("feather","orange");
+  assert.ok(!h.hunter && !h.playmate);
+  play("feather","bengal");
+  assert.ok(h.hunter && h.playmate);
+  for(const id of ["orange","orange","siamese"])play("brush",id,"back");
+  assert.ok(!h.groomer);
+  play("brush","bengal","back");
+  assert.ok(h.groomer);
+});
+
 import { feed } from "../systems/mood.js";
 test("pate calms and feeds without exceeding limits",()=>{
   const m=feed(touch(createMood(),"tail"));
@@ -261,9 +420,16 @@ test("playing with feather is positive even while sulking",()=>{
  assert.equal(touch({...createMood(),phase:"sulking",anger:70},"toy").anger,64);
 });
 
-import { chase } from "../systems/interaction/zones.js";
-test("laser chase stays in bounds and returns home",()=>{
- assert.deepEqual(chase({laser:true,x:122,y:-40}),[9,-7]);assert.deepEqual(chase(null),[0,0]);
+test("dragging the laser outside the frame cannot award a hit",()=>{
+  const hunt=createHunt(BREEDS[0],()=>.5);
+  let hits=0;
+  const dot={toy:true,x:122,y:-40,onCatch:()=>hits++};
+  for(let i=0;i<180;i++)hunt(dot,.02);
+  assert.equal(hits,0);
+  dot.x=80;dot.y=40;
+  for(let i=0;i<180;i++)hunt(dot,.02);
+  assert.equal(hits,1);
+  assert.equal(hunt(null,.02,true).active,false);
 });
 
 test("bond reduces irritation and improves comforting",()=>{

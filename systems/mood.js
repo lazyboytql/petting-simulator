@@ -21,6 +21,8 @@ export function createMood() {
     sleeping: false,
     strokes: 0,
     happiness: 50,
+    hunger: 75,
+    energy: 100,
     anger: 0,
     phase: "calm",
     reaction: null,
@@ -31,7 +33,7 @@ export function createMood() {
 
 const limit = (value) => Math.max(0, Math.min(100, value));
 
-export function touchMood(mood, part, tool = "hand", bond = 0) {
+export function touchMood(mood, part, tool = "hand", bond = 0, cat = {}) {
   if (mood.phase === "furious" || (!PARTS.includes(part) && part !== "toy")) return mood;
 
   if (mood.sleeping) return { ...mood, sleeping: false, strokes: 0, reaction: "awake" };
@@ -39,13 +41,14 @@ export function touchMood(mood, part, tool = "hand", bond = 0) {
   const sulking = mood.phase === "sulking";
   const liked = favorite || part === "back" || part === "toy";
   if (liked) {
+    const bonus=cat.favorite===part || cat.favorite===tool ? 3 : 0;
     const relief = favorite ? (sulking ? 15 : 11) : 6;
     const anger = limit(mood.anger - relief - Math.floor(bond / 20));
     return {
       ...mood,
       strokes: part === "toy" ? 0 : (mood.strokes || 0) + 1,
       tool,
-      happiness: limit(mood.happiness + (favorite ? 14 : tool === "brush" ? 12 : 7)),
+      happiness: limit(mood.happiness + bonus + (favorite ? 14 : tool === "brush" ? 12 : 7)),
       anger,
       phase: sulking && anger > CALM_AT ? "sulking" : "calm",
       reaction: sulking ? "comfort" : "liked",
@@ -54,7 +57,7 @@ export function touchMood(mood, part, tool = "hand", bond = 0) {
   }
 
   // A particularly sensitive spot can take the cat from tense to furious in one touch.
-  const anger = limit(mood.anger + (part === "tail" ? 52 : 19) - Math.floor(bond / 20));
+  const anger = limit(mood.anger + (part === "tail" ? 52 : 19) + (cat.sensitivity||0) - Math.floor(bond / 20));
   // Staying at 100 after the video must not open another tab.
   const reachedMax = anger === 100 && mood.anger < 100;
   const phase = reachedMax ? "furious" : sulking || anger >= SULK_AT ? "sulking" : "calm";
@@ -85,11 +88,28 @@ export function nap(mood) {
   return { ...mood, sleeping: true, reaction: "sleep" };
 }
 
-export function feed(mood) {
+export function feed(mood, food="pate") {
   if (mood.phase === "furious") return mood;
   const anger = limit(mood.anger - 30);
-  return { ...mood, sleeping:false, strokes:0, reaction:"fed", anger,
+  return { ...mood, hunger:limit((mood.hunger??75)-30),lastMeal:Date.now(), sleeping:false, strokes:0, reaction:"fed", tool:"food", part:null, food, anger,
     phase: anger <= CALM_AT ? "calm" : mood.phase, happiness:limit(mood.happiness+20) };
+}
+
+export function tickNeeds(mood,playing,now=Date.now()){
+  const next=digest(mood,now);
+  const energy=limit((next.energy??100)+(playing ? -4 : next.sleeping ? 6 : 3));
+  const exhausted=playing && energy===0;
+  const recovered=next.reaction==="rest" && energy>=25;
+  const hungry=next.reaction==="full" && next.hunger>=10;
+  if(energy===next.energy && !exhausted && !recovered && !hungry)return next;
+  if(exhausted)return {...next,energy,part:null,reaction:"rest",strokes:0};
+  return {...next,energy,reaction:recovered || hungry ? null : next.reaction};
+}
+
+export function digest(mood,now=Date.now()){
+  if(!mood.lastMeal || mood.hunger>=100)return mood;
+  const change=Math.floor((now-mood.lastMeal)/4000);
+  return change>0 ? {...mood,hunger:limit(mood.hunger+change),lastMeal:mood.lastMeal+change*4000} : mood;
 }
 
 export function resumeMood(saved, now = Date.now()) {
@@ -98,7 +118,9 @@ export function resumeMood(saved, now = Date.now()) {
   const seconds = Math.max(0, Math.floor((now-saved.time)/1000)-3);
   const anger = limit(saved.anger - 5*seconds);
   const sleeping = !anger && saved.sleeping === true;
-  return { ...createMood(), anger, happiness:limit(saved.happiness), sleeping,
+  const energy=limit((saved.energy??100)+Math.max(0,Math.floor((now-saved.time)/1000))*3);
+  const {hunger,lastMeal}=digest({hunger:limit(saved.hunger??75),lastMeal:saved.lastMeal},now);
+  return { ...createMood(), energy,hunger,lastMeal, anger, happiness:limit(saved.happiness), sleeping,
     phase: anger > CALM_AT && saved.phase !== "calm" ? "sulking" : "calm",
     reaction: sleeping ? "sleep" : null };
 }

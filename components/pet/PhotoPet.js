@@ -1,6 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createCarton } from "./carton";
+import { ballLifetime, playBounds, rollBall } from "./rollingYarn";
+import { toys } from "./toys";
+import Meal from "./Meal";
 import dynamic from "next/dynamic";
 const OrangeTrial = dynamic(() => import("./OrangeTrial"), { ssr:false });
 
@@ -12,12 +16,13 @@ import { createLooseFur } from "./looseFur";
 const MASK_WIDTH = 256;
 const MASK_HEIGHT = 136;
 
-export default function PhotoPet({ tool, breed, fat, mood, resetVersion, onTouchPart, onContactEnd }) {
- const playing = tool === "feather" || tool === "laser";
+export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, quality, onHesitate, previewing, onFeed, tool, breed, fat, mood, resetVersion, onTouchPart, onContactEnd }) {
+ const playing = Boolean(toys[tool]);
  const { plate } = breed.scene;
  const wrapRef = useRef(null);
  const canvasRef = useRef(null);
  const handRef = useRef(null);
+ const pawsRef=useRef(null);
  const looseRef=useRef(null);
  const photoRef=useRef(null);
  const loose=useRef(null);
@@ -27,19 +32,29 @@ export default function PhotoPet({ tool, breed, fat, mood, resetVersion, onTouch
   return ()=>loose.current.clear();
  },[breed.photo,breed.coatLength,resetVersion]);
  const contactRef = useRef(null);
+ const yarnTimer=useRef(null);
  const keyboardFrame = useRef(0);
  const maskRef = useRef(null);
  const pointersRef = useRef(new Map());
  const fatRef = useRef(fat);
  const visualMood = useRef(mood);
+ const feedHandler=useRef(onFeed);
+ feedHandler.current=onFeed;
+ const hesitateHandler=useRef(onHesitate);
+ hesitateHandler.current=onHesitate;
  const touchHandler = useRef(onTouchPart);
  const meshRef = useRef(null);
  const pick = useRef(null);
  const [trial,setTrial] = useState(() => typeof window!=="undefined" &&
   new URLSearchParams(window.location.search).get("mode")!=="2d");
- const gpuReady = usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRef, fatRef, visualMood, meshRef, trial);
+ const qualityRef=useRef({mode:quality});
+ useEffect(()=>{
+  qualityRef.current.mode=quality;
+  qualityRef.current.resize?.();
+ },[quality]);
+ const gpuReady = usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRef, fatRef, visualMood, meshRef, trial, pawsRef, qualityRef);
  fatRef.current = fat;
- visualMood.current = mood;
+ visualMood.current = {...mood,carton};
  touchHandler.current = onTouchPart;
 
  useEffect(() => {
@@ -59,16 +74,28 @@ export default function PhotoPet({ tool, breed, fat, mood, resetVersion, onTouch
    mask.onload = null;
    maskRef.current = null;
    cancelAnimationFrame(keyboardFrame.current);
+   clearTimeout(yarnTimer.current);
    pointers.clear();
    onContactEnd();
   };
  }, [breed.mask, onContactEnd]);
 
  useEffect(() => {
+  clearTimeout(yarnTimer.current);
   pointersRef.current.clear();
   contactRef.current = null;
   cancelAnimationFrame(keyboardFrame.current);
   handRef.current.dataset.active = "false";
+  if(tool.food){
+   const point=tool.keyboard ? {x:50,y:50} : locate(tool);
+   const food={
+    ...point,food:true,waitMs:tool.waitMs,down:tool.keyboard,tilt:0,
+    onHesitate:value=>hesitateHandler.current?.(value),
+    onEat:()=>feedHandler.current?.()
+   };
+   pointersRef.current.set("meal",food);
+   syncHand();
+  }
   onContactEnd();
  }, [resetVersion, tool, onContactEnd]);
 
@@ -114,7 +141,7 @@ export default function PhotoPet({ tool, breed, fat, mood, resetVersion, onTouch
 
  function syncHand() {
   const hand = handRef.current;
-  const pointer = [...pointersRef.current.values()].find((item) => item.down);
+  const pointer = [...pointersRef.current.values()].find((item) => item.down || (item.food && !item.hidden));
   hand.dataset.active = String(Boolean(pointer));
   if (!pointer) return;
   hand.style.left = pointer.x + "%";
@@ -122,25 +149,52 @@ export default function PhotoPet({ tool, breed, fat, mood, resetVersion, onTouch
   hand.style.setProperty("--tilt", clamp(pointer.tilt, -18, 18) + "deg");
  }
 
+ function moveMeal(event){
+  const target=pointersRef.current.get("meal");
+  if(!target || !event.isPrimary)return;
+  const {x,y}=locate(event);
+  const frame=wrapRef.current.parentElement.getBoundingClientRect();
+  target.down=event.clientX>=frame.left && event.clientX<=frame.right &&
+    event.clientY>=frame.top && event.clientY<=frame.bottom;
+  target.hidden=!target.down;
+  target.x=x;
+  target.y=y;
+  syncHand();
+ }
+
  function onDown(event) {
+  if (previewing || (playing && pointersRef.current.size)) return;
   if (event.button !== 0 || visualMood.current.phase === "furious") return;
+  if(onFeed){
+   event.currentTarget.setPointerCapture(event.pointerId);
+   moveMeal(event);
+   return;
+  }
   const { x, y } = locate(event);
+  if(tool==="box"){
+   placeCarton(createCarton({x,y},playBounds(wrapRef.current),breed,boxChanged));
+   return;
+  }
   const pressure = event.pointerType === "mouse" ? 1 : clamp(.72 + event.pressure * .55, .72, 1.25);
   const stroke = {};
   const part = playing ? "toy" : partAt(x,y,stroke,pressure);
   if (!part) return;
   event.currentTarget.setPointerCapture(event.pointerId);
   const pointer=beginStroke(event.pointerId, x, y, pressure, part);
+  if(playing && tool!=="yarn" && pointer.reaction!=="rest")carton?.leave({x,y});
   pointer.furUV=pointer.lastShedUV=stroke.furUV;
  }
 
  function beginStroke(id, x, y, pressure, part) {
   const now = performance.now();
+  const toy=playing && part==="toy";
   const pointer = {
    x, y, lx: x, ly: y, down: true, onFur: true, speed: 0, lastT: now, tilt: 0, pressure,
-   feather: tool === "feather" && part === "toy",
-   laser: tool === "laser" && part === "toy", toy: part === "toy", tail: part === "tail", startX: x, tapUntil: now + 85,
-   keyboard: id === "keyboard", part, currentPart: part, lastMoodAt: now, moodX:x, moodY:y, reaction: onTouchPart(part),
+   toy, toyId:toy ? tool : null,
+   onCatch:()=>touchHandler.current("toy"),
+   onResume:()=>touchHandler.current("hunt"),
+   tail: part === "tail", startX: x, startY:y, tapUntil: now + 85,
+   keyboard: id === "keyboard", part, currentPart: part, lastMoodAt: now, moodX:x, moodY:y, reaction: toy && tool==="yarn" ? null : onTouchPart(toy?"hunt":part,true),
   };
   pointersRef.current.set(id, pointer);
   if (pointer.reaction !== "furious") contactRef.current = { ...pointer };
@@ -149,6 +203,7 @@ export default function PhotoPet({ tool, breed, fat, mood, resetVersion, onTouch
  }
 
  function onMove(event) {
+  if(onFeed){moveMeal(event);return;}
   const pointer = pointersRef.current.get(event.pointerId);
   if (!pointer) return;
   const { x, y } = locate(event);
@@ -170,6 +225,10 @@ export default function PhotoPet({ tool, breed, fat, mood, resetVersion, onTouch
    pointer.lx = x;
    pointer.ly = y;
   }
+  if(pointer.toyId==="yarn"){
+   pointer.roll=(pointer.roll||0)+(x-pointer.x)*14+(y-pointer.y)*5;
+   handRef.current.style.setProperty("--roll",pointer.roll+"deg");
+  }
   pointer.tilt = pointer.tilt * .55 + (y - pointer.y) * 2.8;
   pointer.x = x;
   pointer.y = y;
@@ -184,7 +243,7 @@ export default function PhotoPet({ tool, breed, fat, mood, resetVersion, onTouch
   if (!pointer.keyboard && hit) {
    pointer.currentPart = hit;
   }
-  if (shouldReactToMove(pointer, now, travel)) {
+  if (!pointer.toy && shouldReactToMove(pointer, now, travel)) {
    pointer.part = pointer.currentPart;
    pointer.reaction = onTouchPart(pointer.part);
    pointer.lastMoodAt = now;
@@ -196,6 +255,22 @@ export default function PhotoPet({ tool, breed, fat, mood, resetVersion, onTouch
   }
   syncHand();
   stopSoundWhenReleased();
+ }
+
+ function releaseStroke(event){
+  const p=pointersRef.current.get(event.pointerId);
+  if(p?.toyId!=="yarn")return endStroke(event.pointerId);
+  if(touchHandler.current("hunt")==="rest")return endStroke(event.pointerId);
+  const pointers=pointersRef.current;
+  pointers.delete(event.pointerId);
+  pointers.set("rolling",p);
+  Object.assign(p,locate(event));
+  p.paint=()=>{
+   handRef.current.style.setProperty("--roll",p.roll+"deg");
+   syncHand();
+  };
+  rollBall(p,playBounds(wrapRef.current),performance.now());
+  yarnTimer.current=setTimeout(()=>endStroke("rolling"),ballLifetime);
  }
 
  function endStroke(id) {
@@ -214,7 +289,7 @@ export default function PhotoPet({ tool, breed, fat, mood, resetVersion, onTouch
   if (!tail && event.code !== "Space") return;
   if (event.altKey || event.ctrlKey || event.metaKey) return;
   event.preventDefault();
-  if (event.repeat || visualMood.current.phase === "furious" || !maskRef.current || pointersRef.current.size) return;
+  if (previewing || event.repeat || visualMood.current.phase === "furious" || !maskRef.current || pointersRef.current.size) return;
 
   const stroke = keyboardStroke(breed, tail);
   const pointer = beginStroke("keyboard", stroke.x, stroke.y, tail ? .8 : .85, stroke.part);
@@ -232,22 +307,39 @@ export default function PhotoPet({ tool, breed, fat, mood, resetVersion, onTouch
  }
 
  return (
-  <div ref={wrapRef} className={breed.spine ? "photo-pet is-framed" : "photo-pet"} role="group" tabIndex={0}
+  <div data-feeding={!!onFeed} ref={wrapRef} className={breed.spine ? "photo-pet is-framed" : "photo-pet"} role="group" tabIndex={0}
    aria-label={`Vuốt ve mèo ${breed.name}`} aria-describedby="pet-guide pet-shortcuts"
    onKeyDown={onKeyDown} onBlur={stopKeyboardStroke} onPointerDown={onDown} onPointerMove={onMove}
-   onPointerUp={(event) => endStroke(event.pointerId)}
-   onPointerCancel={(event) => endStroke(event.pointerId)}
+   onPointerLeave={event=>{
+    const food=pointersRef.current.get("meal");
+    if(food && event.pointerType==="mouse"){
+     food.down=false;
+     food.hidden=true;
+     syncHand();
+    }
+   }}
+   onPointerUp={releaseStroke}
+   onPointerCancel={event=>{
+    const food=pointersRef.current.get("meal");
+    if(food)food.down=false;
+    endStroke(event.pointerId);
+   }}
    onLostPointerCapture={(event) => endStroke(event.pointerId)}>
    <img src={plate} alt="" draggable={false} />
-   <div className="coat-base">
+   <div className="coat-base" style={{visibility:gpuReady?"hidden":undefined}}>
     <img ref={photoRef} onLoad={()=>loose.current?.prepare()} src={breed.photo} alt={`Mèo ${breed.name} nhìn từ trên xuống`} draggable={false}
      style={breed.spine ? undefined : { maskImage: `url(${breed.mask})`, maskMode: "luminance", maskSize: "100% 100%", maskRepeat: "no-repeat" }} />
    </div>
-   {trial ? <OrangeTrial breed={breed} pointers={pointersRef} contact={contactRef} visualMood={visualMood} fat={fatRef} pick={pick} setTrial={setTrial}/> :
+   {carton && <div className="cat-carton" style={carton.style} data-stage={boxStage} aria-hidden="true"><i/><b/></div>}
+   {trial ? <OrangeTrial qualityRef={qualityRef} breed={breed} pointers={pointersRef} contact={contactRef} visualMood={visualMood} fat={fatRef} pick={pick} setTrial={setTrial}/> :
     <canvas ref={canvasRef} aria-hidden="true" style={{ visibility: gpuReady ? "visible" : "hidden" }} />}
+   {!trial && <canvas ref={pawsRef} width={960} height={510} aria-hidden="true"/>}
    <canvas ref={looseRef} width={960} height={510} className="loose-fur" aria-hidden="true"/>
+   {mood.sleeping && <div className="sleep-cloud" style={carton?{left:carton.style.left,top:carton.style.top}:undefined} aria-hidden="true">
+    {[0,1,2].map(i=><span key={i} style={{animationDelay:(i*.85)+"s"}}>Zzz</span>)}
+   </div>}
    <div ref={handRef} className="pet-hand" aria-hidden="true">
-    {tool === "laser" ? <span className="laser-dot" /> : playing ? <span className="comb feather">🪶</span> : tool === "brush" ? <span className="comb">🪮</span> : <img src="/textures/hand.png" alt="" draggable={false} />}
+    {tool.food ? <span className="meal-cursor"><Meal food={tool.food}/></span> : tool === "laser" ? <span className="laser-dot" /> : playing ? <span className={"comb "+tool}>{toys[tool].icon}</span> : tool === "brush" ? <span className="comb">🪮</span> : <img src="/textures/hand.png" alt="" draggable={false} />}
    </div>
   </div>
  );
