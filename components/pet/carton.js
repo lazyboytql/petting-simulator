@@ -8,13 +8,25 @@ function smooth(t){
 
 // Positions use the same top-down plane as the skinned cat and hit testing.
 export function createCarton(point,bounds,breed,change,now=()=>performance.now()){
-  const width=292,height=158;
-  const x=clamp(point.x*6.4,bounds.left+width/2+19,bounds.right-width/2-19);
-  const y=clamp(point.y*3.4,bounds.top+height/2+17,bounds.bottom-height/2-17);
+  // Centre the opening under the belly, excluding the curled tail.
+  const width=234;
+  const [mid,size,depth]={
+    orange:[281,.82,106],
+    "british-longhair":[283,1,126],
+    "british-shorthair":[280,.96,124],
+    ragdoll:[282,1.04,126],
+    siamese:[282,1,104],
+    "maine-coon":[282,1.08,122],
+    persian:[286,1.07,128],
+    bengal:[280,.98,106],
+    "scottish-fold":[283,1,120],
+  }[breed.id];
+  const center=mid-(breed.spine?31:44);
+  const height=depth*.74;
+  const x=clamp(point.x*6.4,bounds.left+214,bounds.right-214);
   const direction=x<=320?1:-1;
+  const y=clamp(point.y*3.4,bounds.top+(direction>0?100:146),bounds.bottom-(direction>0?146:100));
   const angle=direction>0?0:(y<170?Math.PI:-Math.PI);
-  const center=breed.spine?285:292;
-  const size=breed.spine ? .71 : .54;
   const run=direction*Math.min(246,(direction>0?bounds.right-x:x-bounds.left)-65);
   const start=now();
   let stage="",origin,exitAt,exitFrom,requested;
@@ -54,8 +66,9 @@ export function createCarton(point,bounds,breed,change,now=()=>performance.now()
     const midX=mix(origin.x,x+run,turn)-run*landing;
     const midY=mix(origin.y,clamp(y,95,245),turn)*(1-landing)+y*landing;
     const next={active:true,angle:facing,scale,look:0,chew:0,lip:0,paws:[],
+      tuck:smooth((lift-.25)/.75),
       x:midX-Math.cos(facing)*pivot,
-      y:midY-Math.sin(facing)*pivot-direction*(breed.spine?16:8)*scale-26*jump,
+      y:midY-Math.sin(facing)*pivot-direction*(breed.spine?5:0)*scale-26*jump,
       wiggle:ready*Math.sin(elapsed*28),swish:ready*Math.sin(elapsed*12),jump};
     if(exitAt!==undefined){
       const t=still?1:clamp((time-exitAt)/720,0,1);
@@ -66,13 +79,13 @@ export function createCarton(point,bounds,breed,change,now=()=>performance.now()
       const offset=(center-pose.cx)*scale;
       const mx=clamp(exitFrom.mx-Math.cos(exitFrom.heading)*152,bounds.left+94,bounds.right-94);
       const my=clamp(exitFrom.my-Math.sin(exitFrom.heading)*130,bounds.top+88,bounds.bottom-88);
-      Object.assign(next,{angle,scale,jump:arc,wiggle:0,swish:0,
+      Object.assign(next,{angle,scale,jump:arc,wiggle:0,swish:0,tuck:next.tuck*(1-smooth(t/.55)),
         x:mix(exitFrom.mx,mx,smooth(leap))-Math.cos(angle)*offset,
         y:mix(exitFrom.my,my,smooth(leap))-Math.sin(angle)*offset-arc*25});
       transition(t>=1?"gone":"leaving");
     }else{
       transition(lift===1?"inside":lift>0?"jumping":elapsed<.72?"turning":"ready");
-      if(ready>0 || jump>0){
+      if(lift<1 && (ready>.001 || jump>.001)){
         const spread=34-ready*22;
         const reach=44+ready*63+jump*76;
         next.paws=[-1,1].map(side=>{

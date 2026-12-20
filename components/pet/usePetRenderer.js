@@ -1,3 +1,4 @@
+import { updateRoll } from "./catGestures";
 import { useEffect, useState } from "react";
 import { SPINE, headWeight, earWeight, bodyOffset, clamp, furY } from "@/systems/interaction/zones";
 import { renderRatio } from "./quality";
@@ -161,7 +162,7 @@ export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRe
   const draw=(now)=>{ raf=requestAnimationFrame(draw); const dt=Math.min(0.05,(now-lastT)/1000||0.016); lastT=now; const t=now/1000; S.frame++;
    if(!imgReady) return; // chờ ảnh gốc tải xong mới vẽ WebGL, tránh khung đen
    const { phase, anger } = visualMood.current;
-   const downPtrs=[...pointers.values()].filter(p=>p.down && phase !== "furious");
+   const downPtrs=[...pointers.values()].filter(p=>p.down);
    const nDown=downPtrs.length;
 
    let { sin, cosDelta } = tail.step(dt, visualMood.current, downPtrs, reducedMotion.matches || visualMood.current.sleeping);
@@ -220,8 +221,9 @@ export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRe
    lastTouch = mood;
    twitch = Math.max(0,twitch-dt);
    const pose=hunt(downPtrs[0],dt,reducedMotion.matches,mood.energy,mood.carton);
-   if(pose.swish){
-     const angle=Math.atan2(sin,cosDelta+1)+pose.swish*.21;
+   updateRoll(mood.roll,dt,downPtrs[0],pose,mood,reducedMotion.matches);
+   if(pose.swish || pose.tuck){
+     const angle=Math.atan2(sin,cosDelta+1)*(1-pose.tuck)+pose.swish*.21+pose.tuck*.14;
      sin=Math.sin(angle);
      cosDelta=Math.cos(angle)-1;
    }
@@ -261,12 +263,16 @@ export function usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRe
      x += head[k]*(ry*hx-rx*hy)/ASP;
      y += head[k]*(rx*hx+ry*hy) + ears[k]*flick;
      if(pose.active){
-       const u=x*6.4-pose.cx,v=y*3.4-pose.cy;
+       // Bend the whole outer silhouette together to avoid folding the photo mesh.
+       const hip=breed.spine ? breed.rear : 62;
+       const outside=Math.max(0,x-hip);
+       const u=(x-outside*.5*pose.tuck)*6.4-pose.cx;
+       const v=(y*3.4-pose.cy)*(1+pose.tuck*(.23-.49*Math.min(1,outside/10)));
        posArr[k*2]=(pose.x+C*u-SN*v)/320-1;
        posArr[k*2+1]=1-(pose.y+SN*u+C*v)/170;
      }else{
        posArr[k*2]=(x/100)*2-1;
-       posArr[k*2+1]=1-(y/100)*2;
+       posArr[k*2+1]=1-((y+mood.roll.swing*(x-40)*.085+mood.roll.amount*(y-46)*.1)/100)*2;
      }
    }
    gl.bindBuffer(gl.ARRAY_BUFFER,posBuf); gl.bufferSubData(gl.ARRAY_BUFFER,0,posArr);

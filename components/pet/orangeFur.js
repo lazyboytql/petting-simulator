@@ -113,7 +113,14 @@ export function addFur(body,breed) {
   const mat=new MeshBasicMaterial({map:body.material.map,side:DoubleSide,transparent:true,
     opacity:.78,depthWrite:false});
   mat.forceSinglePass=true;
+  field.roll={value:0};
+  const bellyTint=`
+      vec2 spot=(vMapUv-vec2(.44,.55))/vec2(.17,.125);
+      float belly=roll*(1.-smoothstep(.46,1.16,length(spot)));
+      diffuseColor.rgb=mix(diffuseColor.rgb,sqrt(diffuseColor.rgb)*vec3(1.,.94,.86),belly*.86);
+  `;
   mat.onBeforeCompile=shader=>{
+    shader.uniforms.roll=field.roll;
     shader.uniforms.comb={value:field.map};
     shader.vertexShader="uniform sampler2D comb; attribute vec2 strand; varying vec2 tuft;\n"+shader.vertexShader.replace("#include <begin_vertex>",`
       #include <begin_vertex>
@@ -123,18 +130,22 @@ export function addFur(body,breed) {
       transformed.z += (field.a * 2. - field.b) * strand.x;
       tuft = vec2(strand.x,strand.y*(1.+field.a*.19-field.b*.54));
     `);
-    shader.fragmentShader="varying vec2 tuft;\n"+shader.fragmentShader.replace("#include <map_fragment>",`
+    shader.fragmentShader="uniform float roll; varying vec2 tuft;\n"+shader.fragmentShader.replace("#include <map_fragment>",`
       #include <map_fragment>
+      ${bellyTint}
       diffuseColor.rgb *= tuft.y;
       diffuseColor.a *= 1.-smoothstep(.38,1.,tuft.x);
     `);
   };
+
   body.material.onBeforeCompile=shader=>{
+    shader.uniforms.roll=field.roll;
     shader.uniforms.comb={value:field.map};
-    shader.fragmentShader="uniform sampler2D comb;\n"+shader.fragmentShader.replace("#include <map_fragment>",`
+    shader.fragmentShader="uniform float roll; uniform sampler2D comb;\n"+shader.fragmentShader.replace("#include <map_fragment>",`
       vec4 fur = texture2D(comb,vMapUv);
       vec2 flow = fur.rg - vec2(128./255.);
       diffuseColor *= texture2D(map,vMapUv-flow*vec2(.013,.024),-.4);
+      ${bellyTint}
       diffuseColor.rgb *= 1.-fur.b*.60+fur.a*.15;
     `);
   };

@@ -5,7 +5,7 @@ import { Mesh, SphereGeometry, MeshStandardMaterial, AmbientLight, DirectionalLi
 import { createCoatPicker } from "./coatPicker";
 import { createPaws } from "./featherPaws";
 import { renderRatio } from "./quality";
-import { gestures } from "./catGestures";
+import { gestures, updateRoll } from "./catGestures";
 import { createHunt } from "./featherHunt";
 import { followTarget } from "./motion";
 import { addFur } from "./orangeFur";
@@ -36,6 +36,9 @@ export default function OrangeTrial({ qualityRef, breed, pointers, contact, visu
       const body = model.getObjectByName(breed.spine ? "Coat" : "CamMuop");
       const bone = name => body.skeleton.getBoneByName(name);
       const tail = Array.from({length:7},(_,i)=>bone("Tail"+i));
+      const curl=breed.id==="orange" ? [-.74,-.68,-.46,-.08,.18,.32,.12]
+        : ["bengal","siamese"].includes(breed.id) ? [-.32,-.39,-.25,-.12,-.13,-.21,-.18]
+        : [-.17,-.28,-.22,-.12,-.13,-.21,-.18];
       renderer = new WebGLRenderer({canvas:surface, alpha:true, antialias:devicePixelRatio<1.5});
       const resize = () => {
         // Include the CSS rotation and vertical stretch of the portrait view.
@@ -76,7 +79,7 @@ export default function OrangeTrial({ qualityRef, breed, pointers, contact, visu
         return !breed.spine && sx>66 ? "tail" : hitPart(breed,sx,sy);
       };
       let yaw=0, speed=0;
-      let idleStart=performance.now(),clock=0, twitch=0, lastMood, last=performance.now(), phase=0, tension=0;
+      let clock=0, twitch=0, lastMood, last=performance.now(), phase=0, tension=0;
       const draw=now=>{
         const dt=clamp((now-last)/1000,0,.05);
         last=now;
@@ -85,12 +88,13 @@ export default function OrangeTrial({ qualityRef, breed, pointers, contact, visu
         const active=!reduced.matches && !m.sleeping;
         const hand=[...pointers.current.values()].find(p=>p.down);
         const pose=hunt(hand,dt,reduced.matches,m.energy,m.carton);
-        if(hand || !active || pose.active || m.phase==="furious")idleStart=now;
-        const gesture=gestures((now-idleStart)/1000,pose);
+        updateRoll(m.roll,dt,hand,pose,m,reduced.matches);
+        fur.roll.value=m.roll.amount;
+        const gesture=gestures(m.roll.time,pose);
         const limbs=pose.active ? pose : {...pose,paws:gesture.paws};
         if(limbs.paws.length && !paws)paws=createPaws(model,breed,surface,body.material.map.image);
         paws?.(limbs);
-        const lick=pose.lip || gesture.groom*Math.max(0,Math.sin(11*(now-idleStart)/1000));
+        const lick=pose.lip || gesture.groom*Math.max(0,Math.sin(11*m.roll.time));
         tongue.visible=lick>.05;
         tongue.position.set(pose.cx-pose.muzzle-2*lick,340-pose.cy-gesture.groom*22,42);
         tongue.scale.set(7*lick,4*lick,2*lick);
@@ -98,7 +102,7 @@ export default function OrangeTrial({ qualityRef, breed, pointers, contact, visu
         const alert=hand?.toy || m.reaction==="grumpy" || m.phase==="furious";
         const aim=hand?.toy || hand?.food ? clamp(-pose.look*.006,-.19,.19) :
           active && alert && target ? clamp((46-target.y)*.009,-.19,.19) : 0;
-        [yaw,speed]=followTarget(yaw,speed,aim+gesture.yaw,dt,14);
+        [yaw,speed]=followTarget(yaw,speed,aim+gesture.yaw+.14*m.roll.swing,dt,14);
         const c=Math.cos(pose.angle)*pose.scale,s=Math.sin(pose.angle)*pose.scale;
         model.rotation.z=-pose.angle;
         model.scale.setScalar(pose.scale);
@@ -117,17 +121,19 @@ export default function OrangeTrial({ qualityRef, breed, pointers, contact, visu
         bone("EarB").rotation.x=-flick*.78;
         bone("EarB").rotation.z=-flick*.55;
         const root=bone("Torso");
-        root.rotation.z=.032*gesture.settle;
+        root.rotation.x=.43*m.roll.amount+.22*m.roll.swing;
+        root.rotation.z=.032*gesture.settle+.06*m.roll.swing;
         root.scale.x=1+.022*gesture.stretch;
-        root.scale.y=1-.035*gesture.stretch+fat.current*.13+(reduced.matches?0:.008*Math.sin(clock*1.55));
+        root.scale.y=1+.13*m.roll.amount-.035*gesture.stretch+fat.current*(.13-.09*pose.tuck)+.23*pose.tuck+(reduced.matches?0:.008*Math.sin(clock*1.55));
         tension+=(m.anger/100-tension)*(1-Math.exp(-dt*6));
         phase+=dt*(1.9+5*tension);
         tail.forEach((b,i)=>{
           const wave=phase-i*.21;
           const swing=pose.swish*.048+(.009+.005*m.happiness/100+.058*tension)*Math.sin(wave);
           const drag=hand?.tail?clamp((hand.x-hand.startX)*.003,-.03,.03):0;
-          const goal=active?(swing+drag)*Math.min(1,i*.45)*(breed.tailRadius>=10?.66:1):0;
-          b.rotation.z+=(goal-b.rotation.z)*(1-Math.exp(-dt*15));
+          const free=active?(swing+drag)*Math.min(1,i*.45)*(breed.tailRadius>=10?.66:1):0;
+          const goal=free*(1-pose.tuck)+curl[i]*pose.tuck;
+          b.rotation.z+=(goal-b.rotation.z)*(reduced.matches?1:1-Math.exp(-dt*19));
         });
         fur.update(dt);
         renderer.render(scene,camera);
