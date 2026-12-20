@@ -28,7 +28,7 @@ Chọn một bé mèo, nhấn giữ rồi rê nhẹ trên má hoặc lưng. Th�
 | 🔴 Laser | Di chuyển chấm đỏ trên đệm | Mèo quay đầu và dịch người theo chấm sáng |
 | 🥫 Pate | Nhấn một lần để cho ăn | Tăng 20 điểm hạnh phúc, giảm 30 điểm tức giận |
 
-Chọn khung mèo rồi nhấn <kbd>Space</kbd> để vuốt lưng hoặc <kbd>T</kbd> để chạm đuôi. Đuôi là vùng nhạy cảm nhất. Khi cơn giận đạt 100%, game sẽ thử mở một video YouTube trong thẻ mới.
+Chọn khung mèo rồi nhấn <kbd>Space</kbd> để vuốt lưng hoặc <kbd>T</kbd> để chạm đuôi. Đuôi là vùng nhạy cảm nhất. Khi cơn giận đạt 100%, vuốt đầu, má hoặc lưng đến khi mức giận còn 30% hoặc thấp hơn để mèo hết dỗi.
 
 **Muốn mèo ngủ?** Vuốt đúng chỗ ít nhất 8 lần liên tiếp. Khi hạnh phúc đạt 90% trở lên và cơn giận về 0%, để mèo nghỉ 4–5 giây. Chạm nhẹ để đánh thức.
 
@@ -90,5 +90,5 @@ Các [bài kiểm thử](tests) kiểm tra cấu trúc mô hình, vùng chạm k
 
 ## Giấy phép
 
-Mã nguồn theo [giấy phép MIT](LICENSE). Bản ghi tiếng mèo của Dan Crosby và Peter Hull có giấy phép Creative Commons riêng. Xem [nguồn âm thanh và điều kiện sử dụng](public/audio/README.md).
+Mã nguồn theo [giấy phép MIT](LICENSE). Các bản ghi tiếng mèo có giấy phép Creative Commons riêng. Xem [nguồn âm thanh và điều kiện sử dụng](public/audio/README.md).
 
