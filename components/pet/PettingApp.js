@@ -59,6 +59,7 @@ export default function PettingApp() {
   const [carton,setCarton]=useState(null);
   const [boxStage,setBoxStage]=useState("");
   function placeCarton(box){
+    if(moodRef.current.needsComfort)return;
     petAudio.play("box");
     setCarton(box);
     setBoxStage("turning");
@@ -219,6 +220,7 @@ export default function PettingApp() {
 
 
   function carryFood(event) {
+    if(moodRef.current.needsComfort)return;
     const {clientX,clientY,detail}=event;
     publishMood({...moodRef.current,sleeping:false,strokes:0,reaction:null});
     setHesitating(false);
@@ -227,7 +229,7 @@ export default function PettingApp() {
   }
 
   function giveFood() {
-    if(!meal || moodRef.current.hunger<10 || moodRef.current.phase==="furious")return;
+    if(!meal || moodRef.current.hunger<10 || moodRef.current.needsComfort)return;
     onContactEnd();
     idleSince.current = Date.now();
     const before=moodRef.current;
@@ -250,7 +252,7 @@ export default function PettingApp() {
   }
 
   function chooseBreed(item) {
-    if (item.id === breed.id) return;
+    if (item.id === breed.id || moodRef.current.needsComfort) return;
     resetMood();
     idleSince.current = Date.now();
     const saved=resumeMood(load("mood:"+item.id,null));
