@@ -13,13 +13,16 @@ export function createHunt(breed,random=Math.random,now=()=>performance.now()) {
   const muzzle=cx-(noseX[breed.id]??cx-68);
   const state={cx,cy,muzzle,x:cx,y:cy,angle:0,scale:1,look:0,paws:[],active:false};
   let waitingSince=null,chewStart=null;
+  let grumpAt, misses;
+  function resetPatience(){grumpAt=now()+5500; misses=0}
   let owner,delay,elapsed,aim,lead,offset,landing,lock;
   function step(hand,dt,still=false,energy=100,carton=null){
     const yarn=hand?.toyId==="yarn";
-    const h=yarn ? (hand.advance && now()<hand.expires ? hand : null)
+    const mouse=hand?.toyId==="mouse";
+    const h=mouse ? (hand.advance ? hand : null) : yarn ? (hand.advance && now()<hand.expires ? hand : null)
       : hand?.toy || hand?.food ? hand : null;
-    if(yarn && h)h.advance(now());
-    state.wiggle=state.swish=state.jump=0;
+    if((mouse || yarn) && h)h.advance(now());
+    state.tuck=state.wiggle=state.swish=state.jump=0;
     if(carton){
       owner=null;
       chewStart=null;
@@ -59,6 +62,7 @@ export function createHunt(breed,random=Math.random,now=()=>performance.now()) {
     state.active=true;
     const tx=h.x*6.4,ty=h.y*3.4;
     if(owner!==h){
+      resetPatience();
       owner=h; delay=yarn ? .15 : (h.toyId==="mouse" ? .2 : .42)+random()*.45; elapsed=0; aim=null; lock=null;
     }
     const touching=()=>h.x>=0&&h.x<=100&&h.y>=0&&h.y<=100&&
@@ -69,11 +73,16 @@ export function createHunt(breed,random=Math.random,now=()=>performance.now()) {
       if(!yarn && touching())return state;
       lock=null;
       elapsed=.34;
+      resetPatience();
       h.onResume?.();
     }
     if(aim){
       elapsed+=dt;
-      if(elapsed>.49){aim=null;delay=.3+random()*.56}
+      if(elapsed>.49){if(!aim.hit){misses++;h.onMiss?.()}aim=null;delay=.3+random()*.56}
+    }
+    if(!aim && (h.toyId==="laser" || h.toyId==="feather") && (misses>=3 || now()>=grumpAt)){
+      resetPatience();
+      h.onFrustrated?.();
     }
     const x=yarn?tx:aim?.x??tx,y=yarn?ty:aim?.y??ty;
     // Turn around the chest, approaching from inside the play area.
@@ -93,8 +102,8 @@ export function createHunt(breed,random=Math.random,now=()=>performance.now()) {
     if(!h.food && !aim && (delay-=dt)<=0 && Math.abs(delta)<.22 &&
       Math.hypot(state.x-x-c*151*scale,state.y-y-s*151*scale)<22){
       aim={x,y};elapsed=0;lead=random()<.5?-1:1;
-      offset=yarn?0:(random()-.5)*62;
-      landing=yarn?124:114+random()*19;
+      offset=mouse ? (h.dodge() ? lead*49 : 0) : yarn?0:(random()-.5)*62;
+      landing=mouse || yarn?124:114+random()*19;
     }
     const progress=aim?clamp((elapsed-.06)/.2,0,1):0;
     const strike=progress*progress*(3-2*progress)*(aim?clamp((.49-elapsed)/.17,0,1):1);
@@ -141,8 +150,9 @@ export function createHunt(breed,random=Math.random,now=()=>performance.now()) {
         worldX:state.x+(-c*length-s*lateral)*state.scale,
         worldY:state.y+(-s*length+c*lateral)*state.scale};
     });
-    if(aim&&elapsed>=.19&&elapsed<=.33&&touching()){
+    if(aim&&elapsed>=.19&&elapsed<=.33&&!aim.hit&&touching()){
       lock=true;
+      aim.hit=true;
       if(yarn)h.kick(state.angle);
       h.onCatch?.();
     }

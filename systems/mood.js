@@ -10,8 +10,6 @@ export const BODY_PARTS = {
   tail: "Đuôi",
 };
 
-export const VIDEO_URL = "https://www.youtube.com/watch?v=Aq5WXmQQooo&autoplay=1";
-export const FURY_DURATION_MS = 1050;
 const SULK_AT = 65;
 const CALM_AT = 30;
 const PARTS = Object.keys(BODY_PARTS);
@@ -27,19 +25,28 @@ export function createMood() {
     phase: "calm",
     reaction: null,
     part: null,
-    showVideo: false,
   };
 }
 
 const limit = (value) => Math.max(0, Math.min(100, value));
 
+export function frustrate(mood){
+  const anger=limit(mood.anger+18);
+  const phase=anger===100?"furious":anger>=SULK_AT?"sulking":mood.phase;
+  return {...mood,anger,phase,needsComfort:anger===100,happiness:limit(mood.happiness-3),reaction:anger===100?"furious":"grumpy"};
+}
+
 export function touchMood(mood, part, tool = "hand", bond = 0, cat = {}) {
-  if (mood.phase === "furious" || (!PARTS.includes(part) && part !== "toy")) return mood;
+  const rub=part==="bellyRub" && tool==="hand";
+  if(rub)part="belly";
+  const needsComfort=mood.needsComfort || mood.phase==="furious";
+  if(needsComfort && (tool!=="hand" || !["head","cheeks","back"].includes(part)))return mood;
+  if (!PARTS.includes(part) && part !== "toy") return mood;
 
   if (mood.sleeping) return { ...mood, sleeping: false, strokes: 0, reaction: "awake" };
   const favorite = part === "cheeks" || part === "head";
-  const sulking = mood.phase === "sulking";
-  const liked = favorite || part === "back" || part === "toy";
+  const sulking = needsComfort || mood.phase === "sulking";
+  const liked = rub || favorite || part === "back" || part === "toy";
   if (liked) {
     const bonus=cat.favorite===part || cat.favorite===tool ? 3 : 0;
     const relief = favorite ? (sulking ? 15 : 11) : 6;
@@ -50,6 +57,7 @@ export function touchMood(mood, part, tool = "hand", bond = 0, cat = {}) {
       tool,
       happiness: limit(mood.happiness + bonus + (favorite ? 14 : tool === "brush" ? 12 : 7)),
       anger,
+      needsComfort: Boolean(needsComfort && anger>CALM_AT),
       phase: sulking && anger > CALM_AT ? "sulking" : "calm",
       reaction: sulking ? "comfort" : "liked",
       part,
@@ -58,7 +66,6 @@ export function touchMood(mood, part, tool = "hand", bond = 0, cat = {}) {
 
   // A particularly sensitive spot can take the cat from tense to furious in one touch.
   const anger = limit(mood.anger + (part === "tail" ? 52 : 19) + (cat.sensitivity||0) - Math.floor(bond / 20));
-  // Staying at 100 after the video must not open another tab.
   const reachedMax = anger === 100 && mood.anger < 100;
   const phase = reachedMax ? "furious" : sulking || anger >= SULK_AT ? "sulking" : "calm";
   return {
@@ -67,18 +74,15 @@ export function touchMood(mood, part, tool = "hand", bond = 0, cat = {}) {
     happiness: limit(mood.happiness - (reachedMax ? 25 : 10)),
     anger,
     phase,
+    needsComfort: reachedMax,
     reaction: phase === "furious" ? "furious" : "grumpy",
     part,
-    showVideo: phase === "furious" ? false : mood.showVideo,
   };
 }
 
-export function finishFury(mood) {
-  return { ...mood, phase: "sulking", reaction: "grumpy", showVideo: true };
-}
 
 export function coolDown(mood) {
-  if (!mood.anger || mood.phase === "furious") return mood;
+  if (!mood.anger || mood.needsComfort || mood.phase === "furious") return mood;
   const anger = limit(mood.anger - 5);
   return { ...mood, anger, phase: anger <= CALM_AT ? "calm" : mood.phase, reaction: null };
 }
@@ -89,7 +93,7 @@ export function nap(mood) {
 }
 
 export function feed(mood, food="pate") {
-  if (mood.phase === "furious") return mood;
+  if (mood.needsComfort || mood.phase === "furious") return mood;
   const anger = limit(mood.anger - 30);
   return { ...mood, hunger:limit((mood.hunger??75)-30),lastMeal:Date.now(), sleeping:false, strokes:0, reaction:"fed", tool:"food", part:null, food, anger,
     phase: anger <= CALM_AT ? "calm" : mood.phase, happiness:limit(mood.happiness+20) };
@@ -115,14 +119,15 @@ export function digest(mood,now=Date.now()){
 export function resumeMood(saved, now = Date.now()) {
   if (!saved || !Number.isFinite(saved.time) || !Number.isFinite(saved.anger) ||
       !Number.isFinite(saved.happiness)) return createMood();
+  const needsComfort=saved.anger>=100 || (saved.needsComfort===true && saved.anger>CALM_AT);
   const seconds = Math.max(0, Math.floor((now-saved.time)/1000)-3);
-  const anger = limit(saved.anger - 5*seconds);
+  const anger = limit(saved.anger - (needsComfort?0:5*seconds));
   const sleeping = !anger && saved.sleeping === true;
   const energy=limit((saved.energy??100)+Math.max(0,Math.floor((now-saved.time)/1000))*3);
   const {hunger,lastMeal}=digest({hunger:limit(saved.hunger??75),lastMeal:saved.lastMeal},now);
-  return { ...createMood(), energy,hunger,lastMeal, anger, happiness:limit(saved.happiness), sleeping,
-    phase: anger > CALM_AT && saved.phase !== "calm" ? "sulking" : "calm",
-    reaction: sleeping ? "sleep" : null };
+  return { ...createMood(), energy,hunger,lastMeal, anger, needsComfort, happiness:limit(saved.happiness), sleeping,
+    phase: anger===100?"furious":anger > CALM_AT && saved.phase !== "calm" ? "sulking" : "calm",
+    reaction: anger===100?"furious":sleeping ? "sleep" : null };
 }
 
 export function buzz(device, reaction) {
