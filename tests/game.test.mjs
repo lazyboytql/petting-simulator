@@ -138,7 +138,7 @@ test("angry flicks move farther and faster than happy sweeps at different frame 
   }
 });
 import { canComfort, hitPart, keyboardStroke, shouldReactToMove } from "../systems/interaction/zones.js";
-import { BODY_PARTS, createMood, finishFury, touchMood as touch } from "../systems/mood.js";
+import { BODY_PARTS, createMood, touchMood as touch } from "../systems/mood.js";
 
 
 test("Space and T start on the intended part for every cat", () => {
@@ -194,21 +194,22 @@ test("at 70% anger every spot responds and sensitive touches can reach 100%", ()
   assert.equal(touch(touch(mood, "belly"), "belly").phase, "furious");
 });
 
-test("fury blocks input briefly and staying at 100% does not trigger another video", () => {
+test("fury requires comforting strokes even after reloading", () => {
   const furious = touch(touch(createMood(), "tail"), "tail");
   assert.equal(furious.phase, "furious");
-  assert.equal(touch(furious, "cheeks"), furious);
-  let mood = finishFury(furious);
-  assert.equal(mood.showVideo, true);
-  assert.equal(touch(mood, "tail").phase, "sulking");
-  assert.equal(touch(mood, "head").anger, 85);
-  for (let i = 0; i < 5; i++) {
-    assert.equal(mood.phase, "sulking");
-    mood = touch(mood, "cheeks");
-  }
-  assert.equal(mood.phase, "calm");
-  assert.equal(mood.anger, 25);
-  assert.equal(createMood().showVideo, false);
+  assert.equal(touch(furious,"tail"),furious);
+  let m=touch(furious,"cheeks");
+  assert.equal(m.anger,85);
+  m=resumeMood({...m,time:0},60000);
+  assert.equal(m.anger,85);
+  assert.equal(touch(m,"toy"),m);
+  assert.equal(coolDown(m),m);
+  for(let i=0;i<4;i++)m=touch(m,"head");
+  assert.equal(m.phase,"calm");
+  assert.equal(m.needsComfort,false);
+  assert.equal(feed(furious),furious);
+  assert.equal(coolDown(furious),furious);
+  assert.equal(createMood().anger,0);
 });
 
 test("moving tail maps back to its source triangle, not the previous position", async () => {
@@ -376,7 +377,29 @@ test("brushing back rewards more than petting and tail stays sensitive",()=>{
   assert.equal(touch(createMood(),"tail","brush").anger,52);
 });
 
-import { PetAudio } from "../systems/audio/PetAudio.js";
+import { PetAudio, calls, catCall } from "../systems/audio/PetAudio.js";
+test("each touch zone has its own cat cue and all clips exist",()=>{
+  const before=createMood();
+  const sounds=Object.keys(BODY_PARTS).map(zone=>{
+    const cue=catCall(zone,touch(before,zone),before);
+    assert.equal(cue,zone);
+    return calls[cue].join("/");
+  });
+  assert.equal(new Set(sounds).size,9);
+  for(const [name] of Object.values(calls)){
+    const ext=name==="Meow"?"ogg":"mp3";
+    assert.ok(readFileSync("public/audio/"+name+"."+ext).length>1000);
+  }
+});
+test("toy catches and strong feelings select the right call",()=>{
+  const before=createMood();
+  for(const [tool,sound] of Object.entries({laser:"dot",yarn:"kick",mouse:"happy",feather:"caught"})){
+    assert.equal(catCall("toy",touch(before,"toy",tool),before),sound);
+  }
+  assert.equal(catCall("head",touch({...before,happiness:98},"head"),before),"happy");
+  assert.equal(catCall("tail",touch(touch(before,"tail"),"tail"),before),"furious");
+  assert.equal(catCall("back",touch(before,"back","brush"),before),"brush");
+});
 import { readFileSync } from "node:fs";
 test("real cat audio files and loop stop",()=>{
   const audio = new PetAudio();
@@ -439,10 +462,10 @@ test("bond reduces irritation and improves comforting",()=>{
 });
 
 import { resumeMood } from "../systems/mood.js";
-test("offline rest never reopens video on resume",()=>{
+test("reload preserves the lock until replay",()=>{
  const m={time:0,happiness:15,anger:100,phase:"furious"};
- assert.equal(resumeMood(m,1000).phase,"sulking");
- assert.equal(resumeMood(m,30000).anger,0);
+ assert.equal(resumeMood(m,1000).phase,"furious");
+ assert.equal(resumeMood(m,30000).anger,100);
  assert.equal(resumeMood(m,30000).happiness,15);
 });
 

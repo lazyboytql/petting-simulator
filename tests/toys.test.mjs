@@ -4,6 +4,47 @@ import { BREEDS } from "../components/pet/breeds.js";
 import { createHunt } from "../components/pet/featherHunt.js";
 import { createCarton } from "../components/pet/carton.js";
 import { rollBall } from "../components/pet/rollingYarn.js";
+import { releaseMouse } from "../components/pet/scurryingMouse.js";
+import { bellyPart, updateRoll } from "../components/pet/catGestures.js";
+import { createMood, touchMood, frustrate } from "../systems/mood.js";
+
+test("unreachable toys frustrate the cat, pausing between penalties",()=>{
+  for(const toyId of ["laser","feather"]){
+    let time=0,mood=createMood();
+    const hunt=createHunt(BREEDS[0],()=>.5,()=>time);
+    const toy={toyId,toy:true,y:50,onFrustrated:()=>{mood=frustrate(mood)}};
+    for(;time<6100;time+=20){
+      toy.x=time%200<100?15:85;
+      hunt(toy,.02);
+    }
+    assert.equal(mood.anger,18);
+  }
+});
+
+test("mouse waits for release and only scores once on contact",()=>{
+  for(const breed of BREEDS){
+    let time=0,hits=0;
+    const hunt=createHunt(breed,()=>.5,()=>time);
+    const p={toyId:"mouse",toy:true,x:40,y:50,paint(){},finish(){},onCatch(){hits++}};
+    assert.equal(hunt(p,.02).active,false);
+    releaseMouse(p,bounds,time,()=>.55);
+    for(;time<12000;time+=20){
+      const pose=hunt(p,.02);
+      if(hits)assert.ok(pose.paws.some(a=>Math.hypot(a.worldX-p.x*6.4,a.worldY-p.y*3.4)<=16*pose.scale));
+    }
+    assert.equal(hits,1,breed.id);
+  }
+});
+
+test("belly rub holds the roll and only rewards exposed belly",()=>{
+  const state={time:10,amount:1,hint:{}},m=createMood();
+  const part=bellyPart(state,44,55,"belly");
+  updateRoll(state,.05,{currentPart:part},{},m,false);
+  assert.equal(state.time,10);
+  assert.ok(touchMood(m,part).happiness>m.happiness);
+  updateRoll(state,.05,null,{active:true},m,false);
+  assert.ok(touchMood(m,bellyPart(state,44,55,"belly")).anger>0);
+});
 
 const bounds={left:64,right:574,top:12,bottom:325};
 
