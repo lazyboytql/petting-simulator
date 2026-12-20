@@ -1,6 +1,6 @@
 import { toys } from "./toys";
 import { foods } from "@/systems/food";
-import { BODY_PARTS, VIDEO_URL } from "@/systems/mood";
+import { BODY_PARTS } from "@/systems/mood";
 
 function MoodBar({ label, value, kind }) {
   return (
@@ -14,19 +14,13 @@ function MoodBar({ label, value, kind }) {
   );
 }
 
-export function MoodDashboard({ mood, onReset }) {
+export function MoodDashboard({ mood }) {
   return (
     <section className="mood-dashboard" aria-label="Tâm trạng của mèo">
       <MoodBar label="Hạnh phúc" value={mood.happiness} kind="happiness" />
       <MoodBar label="Tức giận" value={mood.anger} kind="anger" />
       <MoodBar label="Đói" value={mood.hunger} kind="hunger" />
       <MoodBar label="Thể lực" value={mood.energy} kind="energy" />
-      <button type="button" className="mood-reset" onClick={onReset}>Chơi lại</button>
-      {mood.showVideo && (
-        <a className="mood-video" href={VIDEO_URL} target="_blank" rel="noopener noreferrer">
-          Mở video trên YouTube
-        </a>
-      )}
     </section>
   );
 }
@@ -51,9 +45,13 @@ export function MoodReaction({ mood }) {
     message = "Dậy rồi nè!";
   } else if (phase === "furious") {
     emoji = "🙀";
-    message = "Mèo giận hết cỡ rồi!";
+    message = "Giận rồi! Vuốt đầu, má hoặc lưng để dỗ mình nhé.";
+  } else if (mood.needsComfort) {
+    emoji="💗"; message="Vuốt tiếp đầu, má hoặc lưng đến khi còn 30% giận nhé!";
   } else if (!reaction) {
     return null;
+  } else if (part==="toy" && reaction==="grumpy") {
+    emoji="😾"; message="Đuổi mãi chẳng bắt được, quạo rồi nha!";
   } else if (reaction === "hunting") {
     emoji = "🐾"; message = toys[mood.tool]?.hunt;
   } else if (part === "toy" && reaction) {

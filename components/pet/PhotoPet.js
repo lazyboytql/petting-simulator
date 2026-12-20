@@ -2,7 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createCarton } from "./carton";
+import { bellyPart } from "./catGestures";
+import { releaseMouse } from "./scurryingMouse";
 import { ballLifetime, playBounds, rollBall } from "./rollingYarn";
+import { petAudio } from "@/systems/audio/PetAudio";
 import { toys } from "./toys";
 import Meal from "./Meal";
 import dynamic from "next/dynamic";
@@ -32,11 +35,13 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
   return ()=>loose.current.clear();
  },[breed.photo,breed.coatLength,resetVersion]);
  const contactRef = useRef(null);
- const yarnTimer=useRef(null);
+ const releaseTimer=useRef(null);
  const keyboardFrame = useRef(0);
  const maskRef = useRef(null);
  const pointersRef = useRef(new Map());
  const fatRef = useRef(fat);
+ const hint=useRef(null);
+ const roll=useRef({time:0,amount:0,hint});
  const visualMood = useRef(mood);
  const feedHandler=useRef(onFeed);
  feedHandler.current=onFeed;
@@ -54,7 +59,7 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
  },[quality]);
  const gpuReady = usePetRenderer(breed, wrapRef, canvasRef, pointersRef, contactRef, fatRef, visualMood, meshRef, trial, pawsRef, qualityRef);
  fatRef.current = fat;
- visualMood.current = {...mood,carton};
+ visualMood.current = {...mood,carton,roll:roll.current,petByHand:tool==="hand"};
  touchHandler.current = onTouchPart;
 
  useEffect(() => {
@@ -74,14 +79,14 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
    mask.onload = null;
    maskRef.current = null;
    cancelAnimationFrame(keyboardFrame.current);
-   clearTimeout(yarnTimer.current);
+   clearTimeout(releaseTimer.current);
    pointers.clear();
    onContactEnd();
   };
  }, [breed.mask, onContactEnd]);
 
  useEffect(() => {
-  clearTimeout(yarnTimer.current);
+  clearTimeout(releaseTimer.current);
   pointersRef.current.clear();
   contactRef.current = null;
   cancelAnimationFrame(keyboardFrame.current);
@@ -127,7 +132,10 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
  }
 
  function partAt(x, y, stroke, pressure) {
-  if(pick.current) return pick.current(x,y,stroke,pressure,tool==="brush");
+  if(pick.current){
+   const part=pick.current(x,y,stroke,pressure,tool==="brush");
+   return tool==="hand" && part ? bellyPart(roll.current,stroke.furUV.x*100,stroke.furUV.y*100,part) : part;
+  }
   const mesh = meshRef.current;
   const source = mesh ? meshSource(mesh, x, y) : { x, y };
   if (!source || !maskRef.current) return null;
@@ -136,7 +144,8 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
   if (col < 0 || row < 0 || col >= MASK_WIDTH || row >= MASK_HEIGHT ||
       maskRef.current[(row * MASK_WIDTH + col) * 4] < 128) return null;
   if(tool==="brush") stroke.furUV={x:source.x/100,y:source.y/100};
-  return hitPart(breed, source.x, source.y);
+  const part=hitPart(breed, source.x, source.y);
+  return tool==="hand"?bellyPart(roll.current,source.x,source.y,part):part;
  }
 
  function syncHand() {
@@ -164,7 +173,7 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
 
  function onDown(event) {
   if (previewing || (playing && pointersRef.current.size)) return;
-  if (event.button !== 0 || visualMood.current.phase === "furious") return;
+  if (event.button !== 0) return;
   if(onFeed){
    event.currentTarget.setPointerCapture(event.pointerId);
    moveMeal(event);
@@ -181,7 +190,7 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
   if (!part) return;
   event.currentTarget.setPointerCapture(event.pointerId);
   const pointer=beginStroke(event.pointerId, x, y, pressure, part);
-  if(playing && tool!=="yarn" && pointer.reaction!=="rest")carton?.leave({x,y});
+  if(playing && !["yarn","mouse"].includes(tool) && pointer.reaction!=="rest")carton?.leave({x,y});
   pointer.furUV=pointer.lastShedUV=stroke.furUV;
  }
 
@@ -192,9 +201,11 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
    x, y, lx: x, ly: y, down: true, onFur: true, speed: 0, lastT: now, tilt: 0, pressure,
    toy, toyId:toy ? tool : null,
    onCatch:()=>touchHandler.current("toy"),
+   onFrustrated:()=>touchHandler.current("frustrated"),
+   onMiss:()=>{petAudio.play("miss");if(tool==="mouse")touchHandler.current("mouseMiss")},
    onResume:()=>touchHandler.current("hunt"),
    tail: part === "tail", startX: x, startY:y, tapUntil: now + 85,
-   keyboard: id === "keyboard", part, currentPart: part, lastMoodAt: now, moodX:x, moodY:y, reaction: toy && tool==="yarn" ? null : onTouchPart(toy?"hunt":part,true),
+   keyboard: id === "keyboard", part, currentPart: part, lastMoodAt: now, moodX:x, moodY:y, reaction: toy && ["yarn","mouse"].includes(tool) ? null : onTouchPart(toy?"hunt":part,true),
   };
   pointersRef.current.set(id, pointer);
   if (pointer.reaction !== "furious") contactRef.current = { ...pointer };
@@ -259,7 +270,7 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
 
  function releaseStroke(event){
   const p=pointersRef.current.get(event.pointerId);
-  if(p?.toyId!=="yarn")return endStroke(event.pointerId);
+  if(!["yarn","mouse"].includes(p?.toyId))return endStroke(event.pointerId);
   if(touchHandler.current("hunt")==="rest")return endStroke(event.pointerId);
   const pointers=pointersRef.current;
   pointers.delete(event.pointerId);
@@ -269,8 +280,14 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
    handRef.current.style.setProperty("--roll",p.roll+"deg");
    syncHand();
   };
+  carton?.leave(p);
+  if(p.toyId==="mouse"){
+   p.finish=()=>{releaseTimer.current=setTimeout(()=>endStroke("rolling"),650)};
+   releaseMouse(p,playBounds(wrapRef.current),performance.now());
+   return;
+  }
   rollBall(p,playBounds(wrapRef.current),performance.now());
-  yarnTimer.current=setTimeout(()=>endStroke("rolling"),ballLifetime);
+  releaseTimer.current=setTimeout(()=>endStroke("rolling"),ballLifetime);
  }
 
  function endStroke(id) {
@@ -289,7 +306,7 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
   if (!tail && event.code !== "Space") return;
   if (event.altKey || event.ctrlKey || event.metaKey) return;
   event.preventDefault();
-  if (previewing || event.repeat || visualMood.current.phase === "furious" || !maskRef.current || pointersRef.current.size) return;
+  if (previewing || event.repeat || !maskRef.current || pointersRef.current.size) return;
 
   const stroke = keyboardStroke(breed, tail);
   const pointer = beginStroke("keyboard", stroke.x, stroke.y, tail ? .8 : .85, stroke.part);
@@ -338,6 +355,7 @@ export default function PhotoPet({ carton, boxStage, placeCarton, boxChanged, qu
    {mood.sleeping && <div className="sleep-cloud" style={carton?{left:carton.style.left,top:carton.style.top}:undefined} aria-hidden="true">
     {[0,1,2].map(i=><span key={i} style={{animationDelay:(i*.85)+"s"}}>Zzz</span>)}
    </div>}
+   <span ref={hint} className="belly-hint" hidden>Vuốt bụng nè</span>
    <div ref={handRef} className="pet-hand" aria-hidden="true">
     {tool.food ? <span className="meal-cursor"><Meal food={tool.food}/></span> : tool === "laser" ? <span className="laser-dot" /> : playing ? <span className={"comb "+tool}>{toys[tool].icon}</span> : tool === "brush" ? <span className="comb">🪮</span> : <img src="/textures/hand.png" alt="" draggable={false} />}
    </div>

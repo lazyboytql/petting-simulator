@@ -10,9 +10,9 @@ import Image from "next/image";
 import PhotoPet from "./PhotoPet";
 import { BREEDS } from "./breeds";
 import { MoodDashboard, MoodReaction } from "./MoodDisplay";
-import { petAudio } from "@/systems/audio/PetAudio";
+import { catCall,petAudio } from "@/systems/audio/PetAudio";
 import { load, save } from "@/systems/persistence/store";
-import { buzz, tickNeeds, resumeMood, feed, coolDown, nap, createMood, finishFury, FURY_DURATION_MS, touchMood, VIDEO_URL } from "@/systems/mood";
+import { buzz, frustrate, tickNeeds, resumeMood, feed, coolDown, nap, createMood, touchMood } from "@/systems/mood";
 import "@/styles/app.css";
 
 function initialBreed() {
@@ -59,12 +59,14 @@ export default function PettingApp() {
   const [carton,setCarton]=useState(null);
   const [boxStage,setBoxStage]=useState("");
   function placeCarton(box){
+    petAudio.play("box");
     setCarton(box);
     setBoxStage("turning");
     setTool("hand");
     publishMood({...moodRef.current,sleeping:false,strokes:0,reaction:null,part:null});
   }
   function boxChanged(stage){
+    if(stage==="inside"){petAudio.play("inside");petAudio.purrFor(2100)}
     setBoxStage(stage);
     if(stage==="gone")setCarton(null);
   }
@@ -77,7 +79,6 @@ export default function PettingApp() {
   const [fat, setFat] = useState(() => Math.max(-1, Math.min(1, Number(load("fat", 0)) || 0)));
   const [mood, setMood] = useState(() => resumeMood(load("mood:"+breed.id,null)));
   const moodRef = useRef(mood);
-  const pendingVideo = useRef(false);
   const [playthrough, setPlaythrough] = useState(0);
   const [relax,setRelax] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -114,8 +115,15 @@ export default function PettingApp() {
     setMood(next);
   }, []);
 
-  const purrTimer = useRef(null);
-  useEffect(() => () => {clearTimeout(purrTimer.current); petAudio.stopPurr();}, []);
+  const lastInvite=useRef(Date.now());
+  useEffect(()=>{
+    const silence=()=>{if(document.hidden)petAudio.stop()};
+    document.addEventListener("visibilitychange",silence);
+    return ()=>{document.removeEventListener("visibilitychange",silence);petAudio.stop()};
+  },[]);
+  useEffect(()=>{
+    if(hesitating)petAudio.play("refuse");
+  },[hesitating]);
   const idleSince = useRef(Date.now());
   useEffect(() => { save("mood:"+breed.id,{ ...mood,time:Date.now() }); },[breed.id,mood]);
   const onContactEnd = useCallback(() => {
@@ -124,17 +132,18 @@ export default function PettingApp() {
       publishMood({...current,reaction:null,part:null});
     }
     if (idleSince.current === Infinity) idleSince.current = Date.now();
-    clearTimeout(purrTimer.current);
-    if (moodRef.current.happiness === 100 && !moodRef.current.sleeping) {
-      purrTimer.current = setTimeout(() => petAudio.stopPurr(), 1800);
-    } else petAudio.stopPurr();
+    if(petAudio.purrNodes && !current.sleeping && ["liked","comfort","fed"].includes(current.reaction)){
+      petAudio.purrFor(current.happiness===100?2300:900);
+    }else petAudio.stopPurr();
   }, [publishMood]);
 
   useEffect(() => {
     const timer = setInterval(() => {
+      if(moodRef.current.needsComfort)return;
       const playing=moodRef.current.part==="toy" && idleSince.current===Infinity;
       const current=tickNeeds(moodRef.current,playing);
       if(playing && !current.energy){
+        petAudio.play("tired");
         setTool("hand");
         setPlaythrough(value=>value+1);
         idleSince.current=Date.now();
@@ -146,32 +155,43 @@ export default function PettingApp() {
         return;
       }
       const next = nap(coolDown(current));
+      const time=Date.now();
+      if(!document.hidden && !menu.current?.open && !meal && !carton && !relax &&
+         !next.sleeping && next.phase==="calm" && next.energy>=40 && !next.anger &&
+         time-idleSince.current>=18000 && time-lastInvite.current>=45000 &&
+         petAudio.ctx?.state==="running" && !petAudio.muted){
+        lastInvite.current=time;
+        petAudio.play("invite");
+        petAudio.purrFor(3600);
+      }
       if (next !== current) publishMood(next);
     }, 1000);
     return () => clearInterval(timer);
-  }, [publishMood]);
+  }, [publishMood,meal,carton,relax]);
 
-  function openPendingVideo() {
-    if (!pendingVideo.current) return;
-    pendingVideo.current = false;
-    window.open(VIDEO_URL, "_blank", "noopener,noreferrer");
-  }
 
+  const [score,setScore]=useState({hits:0,misses:0});
   const reactToTouch = useCallback((part,initial=false) => {
     const current = moodRef.current;
-    clearTimeout(purrTimer.current);
     idleSince.current = Infinity;
+    if(part==="mouseMiss"){
+      setScore(s=>({...s,misses:s.misses+1}));
+      return;
+    }
+    if(part==="toy" && tool==="mouse")setScore(s=>({...s,hits:s.hits+1}));
     if(part==="hunt" && current.energy<25 && current.part!=="toy"){
+      petAudio.play("tired");
       publishMood({...current,reaction:"rest",part:null});
       setTool("hand");
       return "rest";
     }
     if(part==="hunt"){
       petAudio.stopPurr();
+      if(current.part!=="toy")petAudio.play(tool);
       publishMood({...current,tool,part:"toy",reaction:"hunting",sleeping:false,strokes:0});
       return "hunting";
     }
-    const next = touchMood(current, part, tool, bond, breed);
+    const next = part==="frustrated" ? frustrate(current) : touchMood(current, part, tool, bond, breed);
     if (next === current) return current.reaction;
     publishMood(next);
 
@@ -180,34 +200,23 @@ export default function PettingApp() {
     if(next.phase==="furious")record("fury");
     setHistory(old => unlock(old,current,next,breed.id));
     if (vibrate) buzz(navigator,next.reaction);
-    if (next.phase === "furious") {
-      pendingVideo.current = true;
-      // Touch screens may only grant user activation on pointerup.
-      if (navigator.userActivation?.isActive !== false) openPendingVideo();
+    if(next.phase==="furious"){
+      setRelax(false);
+      setTool("hand");
+      setPlaythrough(value=>value+1);
     }
 
     if (next.reaction === "liked" || next.reaction === "comfort") {
       setBonds(previous => ({...previous,[breed.id]: Math.min(100,(Number(previous[breed.id])||0)+1)}));
-      petAudio.startPurr();
-      if (current.part !== part || current.reaction !== next.reaction) {
-        petAudio.play("cat", part, next.reaction === "comfort" ? "purr" : "trill");
-      }
-    } else {
-      petAudio.stopPurr();
-      if (next.reaction === "furious") petAudio.growl();
-      else if (next.reaction === "grumpy") petAudio.play("cat", part, "protest");
+      if(part!=="toy")petAudio.startPurr();
+    }else petAudio.stopPurr();
+    if(initial || part==="toy" || current.part!==part || current.reaction!==next.reaction ||
+       current.happiness!==100 && next.happiness===100 || current.anger<65 && next.anger>=65){
+      petAudio.play(catCall(part,next,current));
     }
     return next.reaction;
   }, [publishMood, tool, breed, bond, vibrate, record]);
 
-  useEffect(() => {
-    if (mood.phase !== "furious") return;
-    const timer = window.setTimeout(() => {
-      if (moodRef.current.phase !== "furious") return;
-      publishMood(finishFury(moodRef.current));
-    }, FURY_DURATION_MS);
-    return () => window.clearTimeout(timer);
-  }, [mood.phase, publishMood]);
 
   function carryFood(event) {
     const {clientX,clientY,detail}=event;
@@ -232,12 +241,11 @@ export default function PettingApp() {
   }
 
   function resetMood() {
+    setScore({hits:0,misses:0});
     if(meal)setTool("hand");
-    pendingVideo.current = false;
     onContactEnd();
     publishMood(createMood());
-    clearTimeout(purrTimer.current);
-    petAudio.stopPurr();
+    petAudio.stop();
     setPlaythrough((previous) => previous + 1);
   }
 
@@ -245,7 +253,9 @@ export default function PettingApp() {
     if (item.id === breed.id) return;
     resetMood();
     idleSince.current = Date.now();
-    publishMood(resumeMood(load("mood:"+item.id,null)));
+    const saved=resumeMood(load("mood:"+item.id,null));
+    if(saved.needsComfort)setTool("hand");
+    publishMood(saved);
     setCarton(null);
     setBreed(item);
   }
@@ -271,14 +281,14 @@ export default function PettingApp() {
   }
 
   return (
-    <main data-relax={relax} className={night ? "pet-room is-night" : "pet-room"} ref={appRef}
+    <main onPointerDownCapture={()=>petAudio.unlock()} onKeyDownCapture={()=>petAudio.unlock()} data-relax={relax} className={night ? "pet-room is-night" : "pet-room"} ref={appRef}
       style={{ "--scene-accent": scene.accent, "--scene-paper": scene.paper, "--scene-ground": scene.ground }}>
       {relax && <button className="exit-relax" onClick={() => {
         setRelax(false);
         if (document.fullscreenElement) toggleFullscreen();
       }}>Thoát thư giãn</button>}
       <div className="pet-workspace">
-        <header className="pet-heading">
+        <header className="pet-heading" inert={mood.needsComfort}>
           <h1>Góc mèo<span aria-hidden="true">.</span></h1>
           <button className="cat-picker" onClick={()=>openMenu("Chọn mèo")} aria-haspopup="dialog">
             <strong>{nickname.trim() || breed.name}</strong> ▾
@@ -288,10 +298,10 @@ export default function PettingApp() {
             <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
           </button>
         </header>
-        <MoodDashboard mood={mood} onReset={resetMood} />
-        <section className="pet-stage" aria-label="Khung vuốt mèo" data-phase={mood.phase} data-sleeping={mood.sleeping}
-          onPointerUp={openPendingVideo} onPointerCancel={() => { pendingVideo.current = false; }}>
+        <MoodDashboard mood={mood} />
+        <section className="pet-stage" aria-label="Khung vuốt mèo" data-phase={mood.phase} data-sleeping={mood.sleeping}>
           <div className="play-area">
+            {tool==="mouse" && <output style={{position:"absolute",bottom:8,left:"50%",transform:"translateX(-50%)",zIndex:6,pointerEvents:"none",background:"#321e16db",color:"white",padding:"5px 12px",borderRadius:18,fontSize:13,whiteSpace:"nowrap"}}>🐁 Thả chuột · Trúng {score.hits} · Hụt {score.misses}</output>}
           <div className="pet-frame" data-sofa={scene.plate.endsWith("lavender-pillow.webp")}>
             <PhotoPet carton={carton} boxStage={boxStage} placeCarton={placeCarton} boxChanged={boxChanged} quality={quality} onHesitate={setHesitating} previewing={!!meal && !tool.food} onFeed={tool.food ? giveFood : null} tool={tool} key={breed.id+scene.plate} breed={model} fat={fat} mood={mood} resetVersion={playthrough}
               onTouchPart={reactToTouch} onContactEnd={onContactEnd} />
@@ -306,7 +316,7 @@ export default function PettingApp() {
           {tool.food && <div className="mood-announcer"><span className="mood-bubble" role="status">{hesitating ? "😾 Cơm á? Mình muốn pate cơ…" : "Di chuyển món ăn để dẫn mèo tới nhé!"}</span></div>}
 
           </div>
-          <div className="care-tools" aria-label="Chăm sóc">
+          <div inert={mood.needsComfort} className="care-tools" aria-label="Chăm sóc">
             <button aria-pressed={tool==="hand"} onClick={()=>setTool("hand")}><span aria-hidden="true">✋</span> Vuốt</button>
             <button aria-pressed={tool==="brush"} onClick={()=>setTool("brush")}><span aria-hidden="true">🪮</span> Chải lông</button>
             <button aria-pressed={tool==="feather"} onClick={()=>setTool("feather")}><span aria-hidden="true">🪶</span> Cần câu</button>
@@ -314,6 +324,7 @@ export default function PettingApp() {
             <button disabled={mood.phase === "furious"} aria-pressed={!!meal} onClick={()=>{
               if(moodRef.current.hunger<10){
                 setTool("hand");
+                petAudio.play("refuse");
                 publishMood({...moodRef.current,part:null,reaction:"full"});
               }else setTool(drawFood().id);
             }}><span aria-hidden="true">🥫</span> Pate</button>
