@@ -1,32 +1,106 @@
-// Local recordings with Web Audio synthesis as fallback. See public/audio/README.md.
+// Local recordings with Web Audio fallback. Attribution: public/audio/README.md.
+export const calls={
+  // clip, playback speed, gain
+  head:["trill",1.12,.55], cheeks:["coo",1.08,.53], back:["murmur",.94,.49],
+  nose:["Meow",1.26,.65], ears:["complain",1.16,.44], belly:["rumble",1,.52],
+  frontPaws:["chirp",.9,.47], hindPaws:["Meow",.83,.78], tail:["hiss",1,.52],
+  brush:["coo",.88,.52], comfort:["happy",.98,.52], happy:["greet",1.03,.57],
+  furious:["angry",.93,.62], warning:["rumble",.78,.56], awake:["sleepy",1,.43],
+  invite:["ask",1.02,.55], tired:["sleepy",.85,.4], refuse:["complain",.92,.37],
+  feather:["chatter",1.07,.46], laser:["chirp",1.1,.42], yarn:["Meow",1.15,.6],
+  mouse:["chirp",.95,.47], box:["murmur",1.15,.46], inside:["coo",.95,.56],
+  miss:["chatter",.88,.38], caught:["happy",1.15,.55], kick:["chirp",1.22,.4],
+  dot:["Meow",1.32,.65],
+};
+
+export function catCall(part,mood,before){
+  if(mood.phase==="furious")return "furious";
+  if(mood.reaction==="awake")return "awake";
+  if(part==="bellyRub")return "cheeks";
+  if(part==="frustrated")return "warning";
+  if(part==="toy")return ({yarn:"kick",laser:"dot",mouse:"happy"})[mood.tool] || "caught";
+  if(mood.reaction==="grumpy")return mood.anger>=65 && part!=="tail" ? "warning" : part;
+  if(mood.happiness===100 && before.happiness<100)return "happy";
+  if(mood.reaction==="comfort")return "comfort";
+  return mood.tool==="brush"?"brush":part;
+}
+
 export class PetAudio{
- recordings = new Map();
+ recordings=new Map();
+ constructor(){
+  this.ctx=null;
+  this.master=null;
+  this.volume=.8;
+  this.muted=false;
+  this.lastPlay=-Infinity;
+  this.lastCue="";
+  this.purrNodes=null;
+ }
  preload(){
-  if(this.loading || !this.ensure()) return;
-  this.loading = Promise.allSettled(["Meow", "Cat_purring"].map(async name=>{
-   const response = await fetch("/audio/"+name+".ogg");
-   if(!response.ok) throw Error(name);
-   this.recordings.set(name,await this.ctx.decodeAudioData(await response.arrayBuffer()));
+  if(this.loading || !this.ensure())return;
+  const names=new Set(["Cat_purring",...Object.values(calls).map(([name])=>name)]);
+  this.loading=Promise.allSettled([...names].map(async name=>{
+   const ext=["Meow","Cat_purring"].includes(name)?"ogg":"mp3";
+   const response=await fetch("/audio/"+name+"."+ext);
+   if(response.ok)this.recordings.set(name,await this.ctx.decodeAudioData(await response.arrayBuffer()));
   }));
  }
- recorded(name,loop=false){
+ ensure(){
+  if(this.ctx)return true;
+  try{
+   this.ctx=new (window.AudioContext||window.webkitAudioContext)();
+   this.master=this.ctx.createGain();
+   this.master.gain.value=this.muted?0:this.volume;
+   this.master.connect(this.ctx.destination);
+   return true;
+  }catch{return false}
+ }
+ unlock(){
+  if(this.ensure() && this.ctx.state==="suspended")this.ctx.resume().catch(()=>{});
+ }
+ setVolume(v){this.volume=v;if(this.master)this.master.gain.value=this.muted?0:v}
+ setMuted(m){
+  this.muted=m;
+  if(m)this.stop();
+  if(this.master)this.master.gain.value=m?0:this.volume;
+ }
+ fade(nodes,duration){
+  if(!nodes)return;
+  const {o,am,g}=nodes,t=this.ctx.currentTime;
+  if(g.gain.cancelAndHoldAtTime)g.gain.cancelAndHoldAtTime(t);
+  else {
+   g.gain.cancelScheduledValues?.(t);
+   g.gain.setValueAtTime?.(g.gain.value,t);
+  }
+  g.gain.linearRampToValueAtTime(.0001,t+duration);
+  o.stop(t+duration+.01);
+  am?.stop(t+duration+.01);
+ }
+ stop(){
+  this.stopPurr();
+  this.fade(this.current,.035);
+  this.current=null;
+  this.lastPlay=-Infinity;
+ }
+ recorded(name,loop=false,rate=1,level=.28){
   const buffer=this.recordings.get(name);
-  if(!buffer) return false;
+  if(!buffer)return false;
   const o=this.ctx.createBufferSource(),g=this.ctx.createGain();
   o.buffer=buffer;
   o.loop=loop;
+  if(o.playbackRate)o.playbackRate.value=rate;
   o.connect(g);
   g.connect(this.master);
-  g.gain.value=loop ? .9 : .45;
-  if(loop) this.purrNodes={o,g};
+  g.gain.value=0;
+  g.gain.linearRampToValueAtTime(level,this.ctx.currentTime+(loop ? .18 : .025));
+  if(loop)this.purrNodes={o,g};
+  else {
+   this.current={o,g};
+   o.onended=()=>{if(this.current?.o===o)this.current=null};
+  }
   o.start();
   return true;
  }
- constructor(){this.ctx=null;this.master=null;this.volume=0.8;this.muted=false;this.lastPlay=0;this.purrNodes=null;}
- ensure(){ if(this.ctx) { if(this.ctx.state==="suspended") this.ctx.resume(); return true;}
-  try{ this.ctx=new (window.AudioContext||window.webkitAudioContext)(); this.master=this.ctx.createGain(); this.master.gain.value=this.muted?0:this.volume; this.master.connect(this.ctx.destination); return true;}catch{return false} }
- setVolume(v){this.volume=v; if(this.master) this.master.gain.value=this.muted?0:v;}
- setMuted(m){this.muted=m; if(this.master) this.master.gain.value=m?0:this.volume;}
  env(g,t0,a,peak,dur){g.gain.setValueAtTime(0.0001,t0);g.gain.exponentialRampToValueAtTime(Math.max(peak,0.0002),t0+a);g.gain.exponentialRampToValueAtTime(0.0001,t0+dur);}
  voice({type="sawtooth",f0=600,f1=350,dur=0.45,peak=0.22,band=900,q=4,vibrato=6}){
   if(!this.ensure())return; const t=this.ctx.currentTime;
@@ -57,42 +131,48 @@ export class PetAudio{
    sound.start(time);
   }
  }
- startPurr(species="cat"){ if(!this.ensure()||this.purrNodes||this.recorded("Cat_purring",true))return; const t=this.ctx.currentTime;
-  const o=this.ctx.createOscillator(); o.type=species==="cat"?"sawtooth":"sine"; o.frequency.value=species==="cat"?52:38;
-  const am=this.ctx.createOscillator(); am.frequency.value=species==="cat"?25:7; const amg=this.ctx.createGain(); amg.gain.value=0.5; am.connect(amg);
-  const g=this.ctx.createGain(); g.gain.value=0.0; g.gain.linearRampToValueAtTime(0.14,t+0.4); amg.connect(g.gain);
-  const f=this.ctx.createBiquadFilter(); f.type="lowpass"; f.frequency.value=400;
-  o.connect(f); f.connect(g); g.connect(this.master); o.start(); am.start(); this.purrNodes={o,am,g}; }
- stopPurr(){ if(!this.purrNodes)return; const {o,am,g}=this.purrNodes; const t=this.ctx.currentTime; try{if(g.gain.cancelAndHoldAtTime)g.gain.cancelAndHoldAtTime(t);else g.gain.setValueAtTime?.(g.gain.value,t);g.gain.linearRampToValueAtTime(0.0001,t+0.3); o.stop(t+0.35); am?.stop(t+0.35);}catch{} this.purrNodes=null; }
- // zone-aware one-shot, with cooldown + random variation so it never loops mechanically
- play(species,zoneId,kind){
-  const now=performance.now(); if(now-this.lastPlay<380) return; this.lastPlay=now;
-  if(!this.ensure())return; const r=0.92+Math.random()*0.16;
-  if(species==="cat"){
-   if(this.recorded("Meow"))return;
-   if(kind==="purr"){this.voice({f0:500*r,f1:380*r,dur:0.35,peak:0.10,band:800});}
-   else if(kind==="trill"){this.voice({type:"triangle",f0:700*r,f1:950*r,dur:0.22,peak:0.18,band:1200,vibrato:22});}
-   else if(kind==="chirp"){this.voice({type:"triangle",f0:1100*r,f1:800*r,dur:0.12,peak:0.14,band:1600}); setTimeout(()=>this.voice({type:"triangle",f0:1200*r,f1:900*r,dur:0.1,peak:0.1,band:1600}),130);}
-   else if(kind==="surprise"){this.voice({f0:800*r,f1:500*r,dur:0.3,peak:0.2,band:1000});}
-   else if(kind==="protest"){this.voice({f0:420*r,f1:260*r,dur:0.5,peak:0.24,band:600,vibrato:3}); this.noise({dur:0.25,peak:0.05,freq:3000});}
-   else if(kind==="sigh"){this.noise({dur:0.5,peak:0.06,freq:600});}
-   else {this.voice({f0:680*r,f1:390*r,dur:0.5,peak:0.22,band:950});} // meow
-  } else {
-   if(kind==="purr"||kind==="sigh"){this.noise({dur:0.55,peak:0.09,freq:500});}
-   else if(kind==="protest"){this.voice({type:"square",f0:180*r,f1:120*r,dur:0.28,peak:0.16,band:400,vibrato:2});}
-   else if(kind==="surprise"){this.voice({type:"triangle",f0:520*r,f1:700*r,dur:0.2,peak:0.16,band:900});}
-   else if(kind==="chirp"||kind==="trill"){this.voice({type:"triangle",f0:600*r,f1:820*r,dur:0.18,peak:0.15,band:1000});}
-   else {this.voice({type:"triangle",f0:420*r,f1:300*r,dur:0.35,peak:0.18,band:700});} // soft whine / woof
-  }
+
+ startPurr(){
+  clearTimeout(this.purrEnd);
+  if(this.muted || !this.ensure() || this.ctx.state==="suspended" || this.purrNodes || this.recorded("Cat_purring",true,1,.24))return;
+  const t=this.ctx.currentTime,o=this.ctx.createOscillator(),am=this.ctx.createOscillator();
+  const g=this.ctx.createGain(),depth=this.ctx.createGain();
+  o.type="triangle"; o.frequency.value=102;
+  am.frequency.value=25;
+  depth.gain.value=.055;
+  g.gain.value=0;
+  g.gain.linearRampToValueAtTime(.08,t+.24);
+  am.connect(depth).connect(g.gain);
+  o.connect(g).connect(this.master);
+  o.start();am.start();
+  this.purrNodes={o,am,g};
  }
- growl(){ // gầm gừ: sawtooth trầm + điều chế biên độ ~11Hz + chút noise, không cần file ngoài
-  if(!this.ensure())return; const t=this.ctx.currentTime;
-  const o=this.ctx.createOscillator(); o.type="sawtooth"; o.frequency.setValueAtTime(82,t); o.frequency.exponentialRampToValueAtTime(48,t+0.75);
-  const am=this.ctx.createOscillator(); am.frequency.value=11; const amg=this.ctx.createGain(); amg.gain.value=0.5; am.connect(amg);
-  const f=this.ctx.createBiquadFilter(); f.type="lowpass"; f.frequency.value=320;
-  const g=this.ctx.createGain(); g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(0.30,t+0.07); g.gain.exponentialRampToValueAtTime(0.0001,t+0.8); amg.connect(g.gain);
-  o.connect(f); f.connect(g); g.connect(this.master); o.start(t); am.start(t); o.stop(t+0.85); am.stop(t+0.85);
-  this.noise({dur:0.7,peak:0.05,freq:300}); }
- yawn(species){ this.voice({type:"triangle",f0:species==="cat"?500:300,f1:200,dur:0.8,peak:0.1,band:600,vibrato:2}); }
+ stopPurr(){
+  clearTimeout(this.purrEnd);
+  this.fade(this.purrNodes,.18);
+  this.purrNodes=null;
+ }
+ purrFor(ms){
+  this.startPurr();
+  if(this.purrNodes)this.purrEnd=setTimeout(()=>this.stopPurr(),ms);
+ }
+ play(cue){
+  const spec=calls[cue];
+  if(!spec || this.muted || !this.volume || !this.ensure() || this.ctx.state==="suspended")return;
+  const now=performance.now();
+  const important=["furious","tail","warning","belly","happy","caught","dot","kick"].includes(cue);
+  if(cue===this.lastCue && now-this.lastPlay<(cue==="kick"?850:1550))return;
+  if(!important && now-this.lastPlay<(cue==="miss"?1300:480))return;
+  this.fade(this.current,.05);
+  this.current=null;
+  this.lastCue=cue;
+  this.lastPlay=now;
+  const [name,speed,level]=spec;
+  if(this.recorded(name,false,speed*(.97+Math.random()*.06),level))return;
+  if(["hiss","angry","rumble","complain"].includes(name)){
+   this.noise({dur:.44,peak:.14,freq:3200});
+   this.voice({f0:236,f1:115,dur:.62,peak:.13,band:490,vibrato:12});
+  }else this.voice({type:"triangle",f0:510*speed,f1:740*speed,dur:.32,peak:.13,band:860});
+ }
 }
 export const petAudio=new PetAudio();
